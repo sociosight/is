@@ -4,24 +4,14 @@ import { oauthProvider, DEFAULT_OAUTH_SCOPES } from "@better-auth/oauth-provider
 import { pool } from "@/lib/database";
 import { isEmailPermitted } from "@/lib/admission";
 
+import { consumerPolicy } from "./identity/consumer-policy.ts";
 import { createConsumerIdentityIntegration } from "./identity/consumer-integration.ts";
 import type { IdentityDependencies } from "./identity/access-credentials.ts";
 import type { DpopReplayReservations } from "better-auth/oauth2";
 import { authorizeCredentialAdministration, inResourceAdministration } from "./identity/administration.ts";
 let readConsumerJwks:IdentityDependencies["jwksFetch"]=async()=>{throw new Error("Identity initializing");};
 let readReservations:()=>Promise<DpopReplayReservations>=async()=>{throw new Error("Identity initializing");};
-function consumerPolicy(){
-  if(process.env.IDENTITY_NEXUS_CREDENTIALS_ENABLED!=="true")return null;
-  try {
-    const origin=new URL(process.env.BETTER_AUTH_URL!);
-    const audience=process.env.NEXUS_CONSUMER_RESOURCE!;
-    if(origin.protocol!=="https:"||origin.pathname!=="/"||origin.search||origin.hash||origin.username||origin.password||
-      new URL(audience).origin!==origin.origin||new URL(audience).pathname!=="/api/nexus/v1"||new URL(audience).href!==audience||
-      !["development","staging","production"].includes(process.env.NEXUS_CONSUMER_ENVIRONMENT??""))return null;
-    return {issuer:origin.origin+"/api/auth",audience,environment:process.env.NEXUS_CONSUMER_ENVIRONMENT!};
-  }catch{return null;}
-}
-const configuredConsumerPolicy=consumerPolicy();
+const configuredConsumerPolicy=process.env.IDENTITY_NEXUS_CREDENTIALS_ENABLED==="true"?consumerPolicy():null;
 export const consumerIdentityIntegration=configuredConsumerPolicy?createConsumerIdentityIntegration(pool,{
   enabled:true,policy:configuredConsumerPolicy,jwksFetch:()=>readConsumerJwks(),reservations:()=>readReservations(),
   // No public Identity administration surface is introduced by enabling reads.

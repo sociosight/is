@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { importJWK, decodeJwt } from 'jose';
 import type { Pool, PoolClient } from 'pg';
 import type { CredentialPolicy } from './access-credentials.ts';
-import { purposeSchemaReady } from './client-purposes.ts';
+import { purposeReadExpression, purposeSchemaReady } from './client-purposes.ts';
 export const nexusScopes=['nexus:tenants:read','nexus:membership:self','nexus:access:evaluate','nexus:entitlements:read'];
 const authority=new AsyncLocalStorage<{userId:string;sessionId:string;action:AdminInput['action'];audience:string}>();
 export const inClientProvisioning=()=>authority.getStore()?.action==='provision';
@@ -83,9 +83,15 @@ export function createCredentialAdministration(pool:Pool,policy:CredentialPolicy
  // The native transaction has committed disabled; local grants never activate it.
  const actual=await readClient(clientId);verifyClient(actual,input.jwks,true,policy.audience);
  }else if(clientId){
- const link=await tx.query('SELECT 1 FROM identity_credential_bindings WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND environment=$4',[policy.issuer,clientId,policy.audience,policy.environment]);if(link.rowCount!==1)return fail('unknown_binding',404);
  // Commit monotonic deny before any provider-side mutation. Failures stay denied.
- await tx.query('BEGIN');await check();await tx.query('UPDATE identity_credential_authorities SET revision=revision+1 WHERE issuer=$1',[policy.issuer]);await epoch(false);await tx.query('COMMIT');
+ await tx.query('BEGIN');await check();
+ const link=await tx.query(`SELECT 1 FROM identity_credential_bindings b
+ JOIN nexus_application_oauth_clients o ON o.oauth_client_id=b.client_id
+   AND o.application_id=b.application_id AND o.environment=b.environment
+ WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=$4
+   AND ${purposeReadExpression}='nexus_consumer' FOR SHARE OF b,o`,
+ [policy.issuer,clientId,policy.audience,policy.environment]);
+ if(link.rowCount!==1)return fail('unknown_binding',404);await tx.query('UPDATE identity_credential_authorities SET revision=revision+1 WHERE issuer=$1',[policy.issuer]);await epoch(false);await tx.query('COMMIT');
  if(input.action==='keys'){const rotated=await provider.rotateKeys(input.assertion!,input.jwks);if(rotated.client_id!==clientId)return fail('rotation_target_mismatch',503);await provider.updateClient(clientId,{disabled:true});}
  else await provider.updateClient(clientId,{disabled:input.action!=='enable'});
  const actual=await readClient(clientId);if(actual.client_id!==clientId)return fail('client_readback_failed',503);

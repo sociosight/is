@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync} from 'node:crypto';
 import {createAdministrationHandler,createAdministrationReadHandler} from '../src/lib/identity/administration-http.ts';
+import {isDevelopmentCredentialAdministration} from '../src/lib/identity/consumer-policy.ts';
 import {AdministrationError,parseAdminInput} from '../src/lib/identity/administration.ts';
 const body=()=>({action:'resource',environment:'development',requestId:randomUUID(),reason:'test'});
 const req=(data=body(),origin='https://is.test')=>new Request('https://is.test/api',{method:'POST',headers:{'content-type':'application/json',...(origin?{origin}:{})},body:typeof data==='string'?data:JSON.stringify(data)});
@@ -33,13 +34,30 @@ test('consumer operation policy rejects wildcards, other applications and unappr
 test('consumer inventory requires operator authority, independent of tenant/admin roles, and fails without disclosure',async()=>{
  const request=new Request('https://is.test/api');let reads=0;
  for(const role of ['anonymous','ordinary','tenant_admin','is_admin']){
-  const handler=createAdministrationReadHandler({enabled:()=>true,operator:async()=>null,read:async()=>{reads++;return {role};}});
+  const handler=createAdministrationReadHandler({operator:async()=>null,read:async()=>{reads++;return {role};}});
   assert.equal((await handler(request)).status,403);
  }
  assert.equal(reads,0);
- const handler=createAdministrationReadHandler({enabled:()=>true,operator:async()=>true,read:async()=>({schemaReady:false})});
+ const handler=createAdministrationReadHandler({operator:async()=>true,read:async()=>({schemaReady:false})});
  const response=await handler(request);assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
  assert.deepEqual(await response.json(),{schemaReady:false});
- const broken=createAdministrationReadHandler({enabled:()=>true,operator:async()=>true,read:async()=>{throw new Error('private details');}});
+ const broken=createAdministrationReadHandler({operator:async()=>true,read:async()=>{throw new Error('private details');}});
  assert.deepEqual(await (await broken(request)).json(),{error:'administration_unavailable'});
+});
+
+test('staging and production cannot mutate even when both gates are enabled', async () => {
+ for (const environment of ['staging', 'production']) {
+  const f = fixture({integration:()=>({registry:{policy:{audience:'https://is.test/api/nexus/v1', environment}}})});
+  for (const requested of ['development', environment]) {
+   assert.equal((await f.handle(req({...body(),environment:requested}))).status,503);
+  }
+  assert.equal(f.calls.length,0);
+ }
+});
+
+test('Vercel deployment metadata denies writes when a hosted deployment is configured as Development', () => {
+ assert.equal(isDevelopmentCredentialAdministration('development','development'),true);
+ for (const deployment of ['preview','production']) {
+  assert.equal(isDevelopmentCredentialAdministration('development',deployment),false);
+ }
 });

@@ -10,6 +10,7 @@ import {createCredentialAdministration,parseAdminInput,inResourceAdministration,
 import {createConsumerIdentityIntegration} from '../../src/lib/identity/consumer-integration.ts';
 import {createCredentialRegistry} from '../../src/lib/identity/credential-registry.ts';
 import {readConsumerAdministration} from '../../src/lib/identity/administration-read.ts';
+import {readConsumerInventory} from '../../src/lib/identity/consumer-inventory.ts';
 import {createAdministrationReadHandler} from '../../src/lib/identity/administration-http.ts';
 export async function runAdministrationTests(t,f){
  const {pool,user,policy,jkt,proof}=f;const origin=new URL(policy.issuer).origin,issuer=policy.issuer,callback='https://5480-deb13.lan.com:5182/api/auth/callback';
@@ -97,7 +98,7 @@ export async function runAdministrationTests(t,f){
  });
  await t.test('operator-only inventory separates purposes, redacts credentials and reports quarantined orphans',async()=>{
   const read=()=>readConsumerAdministration(pool,policy);
-  const handler=createAdministrationReadHandler({enabled:()=>true,operator:async headers=>{
+  const handler=createAdministrationReadHandler({operator:async headers=>{
    const s=await auth.api.getSession({headers});return s&&(await pool.query('SELECT 1 FROM nexus_operators WHERE user_id=$1',[s.user.id])).rowCount===1;
   },read});
   assert.equal((await handler(new Request(origin+'/inventory',{headers:ordinaryLogin.headers}))).status,403);
@@ -112,6 +113,34 @@ export async function runAdministrationTests(t,f){
   assert(inventory.schemaReady&&inventory.resourceReady);assert(inventory.clients.some(c=>c.oauth_client_id===client));assert(!inventory.clients.some(c=>c.oauth_client_id===oidc.client_id));
   assert(inventory.orphans.length>0);assert(inventory.orphans.every(c=>c.disabled===true));
   assert(!JSON.stringify(inventory).includes(oidc.client_secret));assert(!JSON.stringify(inventory).includes('clientSecret'));
+ });
+ await t.test('inventory works across environments and browser parameters cannot choose a write target', async () => {
+  const registrations = [];
+  for (const environment of ['staging','production']) {
+   const foreign = await auth.api.adminCreateOAuthClient({headers:login.headers,body:{
+    client_name:environment, redirect_uris:[callback], grant_types:['authorization_code'],
+    token_endpoint_auth_method:'client_secret_basic', scope:'openid', require_pkce:true,
+   }});
+   await pool.query(`INSERT INTO nexus_application_oauth_clients
+     (application_id,environment,oauth_client_id,redirect_uris,created_by,purpose)
+     VALUES($1,$2,$3,$4,$5,'nexus_consumer')`,[appId,environment,foreign.client_id,JSON.stringify([callback]),user.id]);
+   registrations.push({environment, foreign});
+   await assert.rejects(admin.execute(input('disable',{clientId:foreign.client_id}),principal),e=>e.code==='unknown_binding');
+  }
+  const inventory = await readConsumerInventory(pool);
+  assert(inventory.schemaReady);
+  assert.deepEqual(inventory.clients.find(c=>c.client_id===client),{
+   application:'Sandcastle',purpose:'nexus_consumer',environment:'development',client_id:client,
+   status:'disabled',resources:[policy.audience],registration_ready:true,
+  });
+  for (const {environment, foreign} of registrations) {
+   const row = inventory.clients.find(c=>c.client_id===foreign.client_id);
+   assert.equal(row.environment,environment);
+   assert.equal(row.registration_ready,false);
+   assert.deepEqual(row.resources,[]);
+   assert(!JSON.stringify(inventory).includes(foreign.client_secret));
+  }
+  assert(!inventory.clients.some(c=>c.client_id===oidc.client_id));
  });
  await t.test('proposed M11 tenant.access operation fits the actual parser and database policy',async()=>{
   const parsed=await parseAdminInput(input('provision',{applicationId:appId,jwks:{keys:[pub]},operations:['sandcastle:tenant.access']}));

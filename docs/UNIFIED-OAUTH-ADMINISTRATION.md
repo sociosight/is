@@ -130,3 +130,19 @@ docs/evidence/is-f2-ui/consumer-disabled-receipt.png
 ```
 
 Sandcastle M11 still requires approved schema/application/provisioning, independent disabled read-back, separately approved activation/fixtures/gates, BFF private-key-JWT/PKCE/DPoP integration in the Sandcastle conversation, live canonical tenant selection, entitlement/membership revocation denial and five-second protected-operation acceptance. Preserve OIDC login and Story/Canon/Scene permissions. Service architecture is planning only; see the next-milestone addendum. Stop here before persistent writes.
+
+## Environment-aware inventory and production mutation policy
+
+The Consumer inventory reads registrations in the database attached to the current IS deployment. It can display Development, Staging and Production associations stored there. The operator session determines access, and a browser parameter cannot select a database or an authoritative credential profile. `NEXUS_CONSUMER_ENVIRONMENT` and `NEXUS_CONSUMER_RESOURCE` describe the local deployment profile. Missing configuration and either credential gate being off still allow inventory. Registration readiness describes the stored association and resource link, while client status describes the native provider record. These indicators do not prove that a client can obtain a token or access a tenant.
+
+Staging and Production credential writes are denied by the current server policy even if both gates are true. A future production write policy requires separate approval for the exact deployment, issuer, environment, application UUID, client ID, resource and allowed actions. Before activation, rehearse these checks against a disposable database with representative schema and synthetic registrations.
+
+| Control | Required production acceptance |
+| --- | --- |
+| Operator and session | Require a current verified IS session, explicit Production credential-administration authority, exact Origin and rechecks before journal reservation, provider mutation and local commit. Deny anonymous, expired, unverified, removed-operator, ordinary Nexus operator without Production authority, tenant admin and IS admin-only sessions. |
+| Registration binding | Resolve the exact registered application, purpose, environment, provider client and resource server-side. Deny foreign or ambiguous associations and tampered browser targets before provider calls. Verify the exact registered HTTPS callback, issuer, resource audience, grant, PKCE, `private_key_jwt`, DPoP and key policy through authoritative provider read-back. |
+| Audit and retries | Bind each request ID to the verified actor and canonical payload. Verify repeat completion, conflicting payloads, concurrent actions, journal failures and reconciliation of unknown outcomes. Rehearse audit-atomic local state and first-visible disabled provider registration. |
+| Activation | Require a separate, time-bounded approval for the registered target and actions, verified deployment and database identities, tested backups and named owners. Read back the disabled registration before separately approving enablement. Exercise issuance, denial and revocation using the approved test key custodian. |
+| Rollback and revocation | Close the mutation window and preserve journal, provider and association records. Use the approved revocation path to deny the client epoch, disable the native client and revoke affected credentials. Verify subsequent issuance and online eligibility deny. Reconcile uncertain operations before retrying. Revert application code with data preserved and confirm the rollback cannot restore revoked access. |
+
+The current acceptance target is denial of Staging and Production POSTs with both gates enabled and with forged environment and client inputs. The future Production write policy requires its own implementation review and acceptance.

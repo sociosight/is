@@ -21,7 +21,7 @@ export async function readConsumerAdministration(pool:Pool,policy:CredentialPoli
       EXISTS(SELECT 1 FROM identity_credential_bindings b WHERE b.client_id=o.oauth_client_id
         AND b.issuer=$1 AND b.audience=$2 AND b.environment=o.environment AND b.application_id=o.application_id) AS binding_present
       FROM nexus_application_oauth_clients o LEFT JOIN "oauthClient" c ON c."clientId"=o.oauth_client_id
-      WHERE ${purposeReadExpression}='nexus_consumer' ORDER BY o.created_at DESC LIMIT 200`,[policy.issuer,policy.audience])).rows;
+      WHERE ${purposeReadExpression}='nexus_consumer' AND o.environment=$3 ORDER BY o.created_at DESC LIMIT 200`,[policy.issuer,policy.audience,policy.environment])).rows;
     const journal=(await tx.query(`SELECT request_id,action,state,reason,created_at,
       result->>'applicationId' AS application_id,result->>'clientId' AS client_id
       FROM identity_credential_administration WHERE issuer=$1 AND environment=$2

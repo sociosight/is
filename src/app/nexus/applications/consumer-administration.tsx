@@ -3,26 +3,43 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import type {FormEvent} from 'react';
 import {ConsumerMaintenance} from './consumer-maintenance';
 
-type Inventory={schemaReady:boolean;resourceReady:boolean;resource:{identifier:string}|null;
+import type {readConsumerInventory} from '@/lib/identity/consumer-inventory';
+
+type Administration={schemaReady:boolean;resourceReady:boolean;resource:{identifier:string}|null;
  applications:{id:string;app_key:string;name:string;status:string}[];
  clients:{application_id:string;environment:string;oauth_client_id:string;disabled:boolean|null;binding_present:boolean;provider_present:boolean;authentication_method:string;pkce:boolean;dpop:boolean;skip_consent:boolean;epoch_enabled:boolean|null;scopes:string[];public_key_ids:string[]}[];
  journal:{request_id:string;action:string;state:string;reason:string;created_at:string;application_id:string|null;client_id:string|null}[];
  orphans:{client_id:string;disabled:boolean;request_id:string}[];
  operations:{client_id:string;operation:string;enabled:boolean}[];
  profile:{environment:string;audience:string;callback:string;scopes:string[];operations:string[]}};
+const availabilityLabels = {
+ available: 'Credential administration available for the configured environment.',
+ administration_unavailable: 'Credential administration records are unavailable.',
+ configuration_required: 'Credential administration requires valid environment and resource configuration.',
+ environment_restricted: 'Credential administration is unavailable for this deployment.',
+ gate_disabled: 'Credential administration is disabled by configuration.',
+ identity_disabled: 'Credential administration requires the Identity credential integration.',
+};
+type InventoryResponse = {
+ inventory: Awaited<ReturnType<typeof readConsumerInventory>>;
+ configuration: {environment:string;resource:string}|null;
+ availability: keyof typeof availabilityLabels;
+ administration: Administration|null;
+};
 const requestStorage='is.nexus-consumer.provision.v1';
 export function ConsumerAdministration(){
- const [data,setData]=useState<Inventory|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [applicationId,setApplicationId]=useState(''),[jwks,setJwks]=useState(''),[reason,setReason]=useState('IS#0001-F.2 Sandcastle Development disabled provisioning');
+ const [result,setResult]=useState<InventoryResponse|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [applicationId,setApplicationId]=useState(''),[jwks,setJwks]=useState(''),[reason,setReason]=useState('');
  const [busy,setBusy]=useState(false),[retained,setRetained]=useState('');
  const inFlight=useRef(false);
  const load=useCallback(async()=>{
   const r=await fetch('/api/nexus/registry/applications/oauth/consumer',{cache:'no-store'});
-  const d=await r.json();if(!r.ok)throw new Error(d.error??'Cannot read consumer administration');setData(d);
+  const d=await r.json();if(!r.ok)throw new Error(d.error??'Cannot read consumer administration');setResult(d);
  },[]);
  useEffect(()=>{void load().catch(e=>setError(e instanceof Error?e.message:'Cannot load administration'));
   try{setRetained(sessionStorage.getItem(requestStorage)??'');}catch{setError('Browser request storage is unavailable. Provisioning is blocked.');setRetained('unavailable');}
  },[load]);
+ const data = result?.administration;
  const selected=data?.applications.find(a=>a.id===applicationId);
  const duplicate=data?.clients.some(c=>c.application_id===applicationId&&c.environment===data.profile.environment);
  const unresolved=data?.journal.some(j=>j.state!=='complete'&&(j.action==='resource'||j.application_id===applicationId))||!!data?.orphans.length;
@@ -48,7 +65,26 @@ export function ConsumerAdministration(){
   <p>Human tenant discovery, membership, entitlements and access decisions. Registration grants no tenant access and preserves separate OIDC login clients.</p>
   <button type="button" className="button secondary" disabled={busy} onClick={()=>{setError('');void load().catch(e=>setError(e instanceof Error?e.message:'Refresh failed'));}}>Refresh consumer status</button>
   {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
-  {!data?<p>Loading consumer administration…</p>:<>
+  {result ? <>
+   <p role="status">{availabilityLabels[result.availability]}</p>
+   {result.configuration && <p>Configured environment: {result.configuration.environment} · Nexus resource: <code>{result.configuration.resource}</code></p>}
+   {!result.inventory.schemaReady && <p>Purpose-specific registration schema is incomplete.</p>}
+   {result.inventory.truncated && <p>Showing the first 200 registrations.</p>}
+   {!result.inventory.clients.length ? <p>No Consumer registrations found in this database.</p> :
+    <table>
+     <caption>Nexus Consumer API client inventory</caption>
+     <thead><tr><th scope="col">Application</th><th scope="col">Purpose</th><th scope="col">Environment</th><th scope="col">Client identifier</th><th scope="col">Client status</th><th scope="col">Nexus resource</th><th scope="col">Registration</th><th scope="col">Administration</th></tr></thead>
+     <tbody>{result.inventory.clients.map(client => <tr key={client.client_id}>
+      <td>{client.application}</td><td>Nexus Consumer API</td><td>{client.environment}</td>
+      <td><code>{client.client_id}</code></td><td>{client.status}</td>
+      <td>{client.resources.length ? client.resources.join(', ') : 'No verified resource link'}</td>
+      <td>{client.registration_ready ? 'Registration linked' : 'Review required'}</td>
+      <td>{result.availability === 'available' && result.configuration?.environment === client.environment
+        && client.registration_ready && client.resources.includes(result.configuration.resource) ? 'Available' : 'Unavailable'}</td>
+     </tr>)}</tbody>
+    </table>}
+  </> : !error && <p>Loading Consumer inventory…</p>}
+  {data && <>
    {!data.schemaReady&&<p role="status">Read-only: candidate migration 0012 requires separate approval and application. Existing OIDC clients remain available.</p>}
    {!data.resourceReady&&<p role="status">The approved Nexus resource is missing or its policy differs. Stop for resource-administrator review; this form does not register or change resources.</p>}
    <form onSubmit={provision} className="admin-form">
@@ -57,7 +93,7 @@ export function ConsumerAdministration(){
     <select id="consumer-app" required value={applicationId} disabled={busy} onChange={e=>setApplicationId(e.target.value)}>
      <option value="">Select application</option>{data.applications.map(a=><option key={a.id} value={a.id} disabled={a.app_key!=='sandcastle'}>{a.name} ({a.app_key}) · {a.status}</option>)}
     </select><p>The reviewed profile currently supports Sandcastle Development only.</p>
-    <label htmlFor="consumer-env">Environment</label><select id="consumer-env" value={data.profile.environment} disabled><option value="development">Development</option></select>
+    <label htmlFor="consumer-env">Environment</label><input id="consumer-env" readOnly value={data.profile.environment}/>
     <label htmlFor="consumer-resource">Approved Nexus resource</label><select id="consumer-resource" value={data.profile.audience} disabled><option>{data.profile.audience}</option></select>
     <label htmlFor="consumer-callback">Exact HTTPS callback</label><input id="consumer-callback" readOnly value={data.profile.callback}/>
     <p>Authorization Code + PKCE S256 · private_key_jwt · ES256 assertions ≤60 seconds · DPoP required · explicit consent · first committed client state disabled.</p>
