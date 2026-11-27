@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync} from 'node:crypto';
 import {createAdministrationHandler,createAdministrationReadHandler} from '../src/lib/identity/administration-http.ts';
-import {isDevelopmentCredentialAdministration} from '../src/lib/identity/consumer-policy.ts';
+import {consumerPolicy,isDevelopmentCredentialAdministration} from '../src/lib/identity/consumer-policy.ts';
 import {AdministrationError,parseAdminInput} from '../src/lib/identity/administration.ts';
 const body=()=>({action:'resource',environment:'development',requestId:randomUUID(),reason:'test'});
 const req=(data=body(),origin='https://is.test')=>new Request('https://is.test/api',{method:'POST',headers:{'content-type':'application/json',...(origin?{origin}:{})},body:typeof data==='string'?data:JSON.stringify(data)});
@@ -59,5 +59,26 @@ test('Vercel deployment metadata denies writes when a hosted deployment is confi
  assert.equal(isDevelopmentCredentialAdministration('development','development'),true);
  for (const deployment of ['preview','production']) {
   assert.equal(isDevelopmentCredentialAdministration('development',deployment),false);
+ }
+});
+
+
+test('production Consumer policy requires the exact canonical HTTPS audience and never allows credential administration', t => {
+ const origin = 'https://is-production.example.test';
+ t.mock.property(process, 'env', {
+  ...process.env,
+  BETTER_AUTH_URL: origin,
+  NEXUS_CONSUMER_ENVIRONMENT: 'production',
+  NEXUS_CONSUMER_RESOURCE: origin + '/api/nexus/v1',
+ });
+
+ const policy = consumerPolicy();
+ assert.deepEqual(policy, {issuer:origin + '/api/auth', audience:origin + '/api/nexus/v1', environment:'production'});
+ for (const deployment of ['production', 'preview', 'development']) {
+  assert.equal(isDevelopmentCredentialAdministration(policy.environment, deployment), false);
+ }
+ for (const invalidAudience of [origin + '/api/nexus/v1?other=1', origin + '/api/nexus/v1/', 'https://foreign.example.test/api/nexus/v1']) {
+  process.env.NEXUS_CONSUMER_RESOURCE = invalidAudience;
+  assert.equal(consumerPolicy(), null);
  }
 });

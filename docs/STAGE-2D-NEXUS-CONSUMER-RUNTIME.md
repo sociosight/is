@@ -130,3 +130,59 @@ tests/protocol/nexus-consumer-runtime.mjs
 ```
 
 No commit or push was created. Do not stage private environment files, generated `.next`/TypeScript output or any consumer repository. `git diff --check` passed; the working tree contains only the listed Stage 2D changes.
+
+## IS-CONSUMER-PROD#0001A production readiness
+
+The production alias `sandcastle-auth.vercel.app` resolves to ready Vercel deployment `dpl_3RgHdthksf8R2XK3DDaQVqkGeGDV`, SHA `6dafe41dddb7c23acc18dd7fca4380966b35c67c`. The read-only inventory candidate `acab661ac8da5e1372f823263a15808165b427fe` is the ready Preview on `feature/is-oauth-admin-0001` and is the base for this checkpoint. Review the inventory with credentials disabled before releasing it. This Preview status establishes deployment availability. Authenticated role-matrix and Consumer protocol acceptance remain separate.
+
+OIDC login keeps its existing clients, provider, callbacks and sessions. The human Nexus Consumer client has its own purpose, exact resource and credential policy. IS-mediated admission and domain-bound admission have independent contracts and release gates. The initial Consumer activation does not require either admission gate. Service clients and delegation require separate contract approval.
+
+### Production settings after approval
+
+| Setting | Planned value |
+| --- | --- |
+| `BETTER_AUTH_URL` | Preserve the existing canonical value. Verify discovery at `https://sandcastle-auth.vercel.app/api/auth/.well-known/openid-configuration` or the provider's advertised discovery URL before adopting the resource below. |
+| `NEXUS_CONSUMER_ENVIRONMENT` | `production` |
+| `NEXUS_CONSUMER_RESOURCE` | `https://sandcastle-auth.vercel.app/api/nexus/v1`, conditional on that origin matching the canonical Identity origin |
+| `IDENTITY_NEXUS_CREDENTIALS_ENABLED` | `true` after provider/schema and existing OIDC regression acceptance |
+| `NEXUS_MEMBERSHIPS_ENABLED` | `true` after schema and target tenant governance verification |
+| `NEXUS_CONSUMER_API_ENABLED` | `true` in the approved pilot deployment after initial disabled-client reconciliation |
+| `NEXUS_CONSUMER_TRUSTED_ORIGINS` | Exact owner-approved Production BFF HTTPS origin for POST. Approval pending. |
+| `NEXUS_OAUTH_ADMIN_ENABLED` | `false` throughout |
+| `NEXUS_CONSUMER_DIRECT_HTTPS_ORIGIN` | Unset for the Vercel pilot |
+
+Vercel metadata lists `BETTER_AUTH_URL` and `DATABASE_URL` in Production. It lists none of the Consumer configuration or feature-gate names above. These are current project metadata observations. They do not establish the immutable deployment's effective settings.
+
+### Read-only production database verification
+
+1. The database owner confirms the exact Vercel-to-Neon project ID, branch ID, endpoint and database in the respective dashboards. The connector's Neon project list and Vercel's variable names do not establish this mapping. The prior `neondb`, `neondb_owner`, PostgreSQL 18.7 and through-0007 evidence is historical.
+2. On the Debian host, use the already verified direct TLS connection for that exact target and an approved read-only role. Keep connection settings private. Confirm the endpoint-to-branch mapping independently. In the verified session run the bounded metadata queries below. If an object is missing, record it and stop. Compare the complete ledger to release-source hashes using `sha256sum db/migrations/*.sql` locally.
+3. Verify provider tables and columns from the pinned Better Auth schema separately, including native OAuth resource and client/resource associations and the provider's key, session and replay storage. Check runtime grants and ownership. The Consumer path requires the membership foundation in 0007, Identity lifecycle 0008, Nexus runtime 0009, the provider code barrier 0010, administration journal 0011 and explicit client purposes 0012. Migration 0013 belongs to domain bindings and needs its own reconciliation for a release that uses that feature. Preserve the immutable migration sequence and the 0005 gap. Use the [production database runbook](OPERATIONS-PRODUCTION-DB-MIGRATION.md) for separately approved schema work.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '2s';
+SET LOCAL idle_in_transaction_session_timeout = '10s';
+SELECT current_database(), current_user, current_setting('server_version'),
+       current_setting('transaction_read_only');
+SELECT to_regclass('is_schema_migrations'),
+       to_regclass('nexus_application_oauth_clients'),
+       to_regclass('identity_credential_bindings'),
+       to_regclass('identity_credential_administration'),
+       to_regclass('"oauthClient"'),
+       to_regclass('"oauthClientResource"'),
+       to_regclass('"oauthResource"');
+SELECT name, sha256 FROM is_schema_migrations ORDER BY name;
+ROLLBACK;
+```
+
+### Controlled provisioning and activation sequence
+
+1. Obtain contract and owner approval for one server-owned production registration profile. Record the exact application UUID, HTTPS callback, issuer, single resource, public ES256 JWKS and custodian, scope ceiling, operation allowlist, test identity and approved test tenant entitlements. The production callback and public-key handoff are pending. Existing OIDC registrations and Development fixtures supply neither.
+2. Review a production-only, one-profile provisioning workflow before implementing it. It must require independently authorized operators with a current verified session, exact request Origin and an auditable request ID. The server must bind the approved tuple before provider mutation, serialize duplicate requests and verify exact native-provider state. Reuse supported provider APIs and the atomic disabled provisioning bridge. The first committed native state and Identity epoch must deny issuance. Record the exact binding and journal and reconcile incomplete attempts before retries. The current Development endpoint remains ineligible for this step.
+3. Rehearse the workflow and rollback on isolated PostgreSQL with the pinned provider. Pass native protocol, authorization, tenant isolation, revocation, build and gate-off Preview checks. Reconcile the exact production ledger and provider schema in read-only mode before requesting separate write approval.
+4. With separate approval, deploy/configure the approved pilot profile while its registration remains disabled. Verify issuer discovery and existing OIDC login. Provision exactly one disabled client through the reviewed workflow and read back callback, audience, provider client status, deny epoch, audit receipt and lack of unintended grants. Verify issuance fails while disabled.
+5. With independent enablement approval, enable only the recorded client and approved pilot access. Verify private-key JWT, PKCE, explicit consent, DPoP, single-audience issuance, stable subject mapping, same-tenant decisions and cross-tenant denial. Keep general administration disabled. End the pilot by denying the client epoch, disabling the native client and revoking affected credentials through the separately approved revocation path. Verify subsequent issuance and access denial and preserve audit records. Roll back the application and gates if required while retaining revocation state and records.
+
+The production registration and activation sequence is design-only pending contract review and target evidence. This checkpoint includes fail-closed configuration regression coverage and no production provisioning capability.
