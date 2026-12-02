@@ -19,10 +19,11 @@ export function AppSidebar({displayName,canManageAdmissions,canManageNexus,canMa
         <Link href="/nexus" className={`sidebar-item sidebar-parent-link${nexusPath?" active":""}`} aria-current={pathname==="/nexus"?"page":undefined}><span aria-hidden="true">▦</span> Nexus</Link>
         <button type="button" className="sidebar-expander" onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded} aria-label={expanded?"Collapse Nexus menu":"Expand Nexus menu"} aria-controls="nexus-menu"><span aria-hidden="true">{expanded?"▾":"▸"}</span></button>
       </div>{expanded&&<div className="sidebar-submenu" id="nexus-menu">
-        {child("/admin/nexus/operators","Manage Operators")}
+        {child("/admin/nexus/operators","Operators")}
         {child("/nexus/applications","Applications")}
+        {child("/nexus/consumer-api","Consumer API")}
         {child("/nexus/tenants","Tenants")}
-        {child("/nexus/entitlements","Entitlements")}
+        {child("/nexus/entitlements","Application Access")}
       </div>}</div>}
     </nav><div className="sidebar-user"><small>Signed in</small><span title={displayName}>{displayName}</span></div>
   </aside>;

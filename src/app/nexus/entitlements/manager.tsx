@@ -9,7 +9,7 @@ export function EntitlementsManager(){
   const load=useCallback(async()=>{
     const [ar,tr,er]=await Promise.all([fetch("/api/nexus/registry/applications",{cache:"no-store"}),fetch("/api/nexus/registry/tenants",{cache:"no-store"}),fetch("/api/nexus/registry/entitlements",{cache:"no-store"})]);
     const [a,t,e]=await Promise.all([ar.json(),tr.json(),er.json()]);
-    if(!ar.ok||!tr.ok||!er.ok)throw new Error(a.error||t.error||e.error||"Could not load entitlements");
+    if(!ar.ok||!tr.ok||!er.ok)throw new Error(a.error||t.error||e.error||"Could not load application access");
     setApps(a.applications);setTenants(t.tenants);setList(e.entitlements);setReady(true);
   },[]);
   useEffect(()=>{void load().catch(e=>setError(String(e)));},[load]);
@@ -25,13 +25,13 @@ export function EntitlementsManager(){
       <label htmlFor="ent-application">Application</label><select required id="ent-application" value={appId} onChange={e=>setAppId(e.target.value)}>
         <option value="">Choose application</option>{apps.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}
       </select>
-      <label htmlFor="ent-enabled">Entitlement</label><select id="ent-enabled" value={enabled?"yes":"no"} onChange={e=>setEnabled(e.target.value==="yes")}>
+      <label htmlFor="ent-enabled">Access status</label><select id="ent-enabled" value={enabled?"yes":"no"} onChange={e=>setEnabled(e.target.value==="yes")}>
         <option value="yes">Enabled</option><option value="no">Disabled</option>
       </select>
-      <button className="button" type="submit" disabled={busy||!appId||!tenantId}>Save entitlement</button>
+      <button className="button" type="submit" disabled={busy||!appId||!tenantId}>Save application access</button>
     </form>
     {error&&<p className="error" role="alert">{error}</p>}
-    {!ready?<p className="muted">Loading entitlements…</p>:<ul className="admin-list">{list.map(e=><li key={`${e.tenant_id}:${e.application_id}`}>
+    {!ready?<p className="muted">Loading application access…</p>:<ul className="admin-list">{list.map(e=><li key={`${e.tenant_id}:${e.application_id}`}>
       <div><strong>{e.tenant_name}</strong> → {e.application_name}<br/>
         <span className="muted small">{e.enabled?"Enabled":"Disabled"}{e.tenant_status!=="active"||e.application_status!=="active"?" · Parent inactive":""}</span>
       </div><button className="button secondary" type="button" disabled={busy}

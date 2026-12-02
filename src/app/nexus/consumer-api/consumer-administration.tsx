@@ -7,7 +7,7 @@ import type {readConsumerInventory} from '@/lib/identity/consumer-inventory';
 
 type Administration={schemaReady:boolean;resourceReady:boolean;resource:{identifier:string}|null;
  applications:{id:string;app_key:string;name:string;status:string}[];
- clients:{application_id:string;environment:string;oauth_client_id:string;disabled:boolean|null;binding_present:boolean;provider_present:boolean;authentication_method:string;pkce:boolean;dpop:boolean;skip_consent:boolean;epoch_enabled:boolean|null;scopes:string[];public_key_ids:string[]}[];
+ clients:{application_id:string;environment:string;oauth_client_id:string;disabled:boolean|null;binding_present:boolean;provider_present:boolean;authentication_method:string|null;redirect_uris:string[]|null;pkce:boolean|null;dpop:boolean|null;skip_consent:boolean|null;epoch_enabled:boolean|null;scopes:string[]|null;public_key_ids:string[]}[];
  journal:{request_id:string;action:string;state:string;reason:string;created_at:string;application_id:string|null;client_id:string|null}[];
  orphans:{client_id:string;disabled:boolean;request_id:string}[];
  operations:{client_id:string;operation:string;enabled:boolean}[];
@@ -33,8 +33,15 @@ export function ConsumerAdministration(){
  const [busy,setBusy]=useState(false),[retained,setRetained]=useState('');
  const inFlight=useRef(false);
  const load=useCallback(async()=>{
-  const r=await fetch('/api/nexus/registry/applications/oauth/consumer',{cache:'no-store'});
-  const d=await r.json();if(!r.ok)throw new Error(d.error??'Cannot read consumer administration');setResult(d);
+  try{
+   const response=await fetch('/api/nexus/registry/applications/oauth/consumer',{cache:'no-store'});
+   const data=await response.json();
+   if(!response.ok)throw new Error(data.error??'Cannot read consumer administration');
+   setResult(data);
+  }catch(error){
+   setResult(null);
+   throw error;
+  }
  },[]);
  useEffect(()=>{void load().catch(e=>setError(e instanceof Error?e.message:'Cannot load administration'));
   try{setRetained(sessionStorage.getItem(requestStorage)??'');}catch{setError('Browser request storage is unavailable. Provisioning is blocked.');setRetained('unavailable');}
@@ -60,29 +67,32 @@ export function ConsumerAdministration(){
   }catch(e){setError(e instanceof Error?e.message:'Provisioning response unavailable. Reconcile before retrying.');}
   finally{inFlight.current=false;setBusy(false);}
  }
- return <section id="nexus-consumer-clients" className="identity-box">
-  <h2>Nexus Consumer API Clients</h2>
-  <p>Human tenant discovery, membership, entitlements and access decisions. Registration grants no tenant access and preserves separate OIDC login clients.</p>
-  <button type="button" className="button secondary" disabled={busy} onClick={()=>{setError('');void load().catch(e=>setError(e instanceof Error?e.message:'Refresh failed'));}}>Refresh consumer status</button>
+ return <section className="identity-box" aria-labelledby="consumer-clients-heading">
+  <h2 id="consumer-clients-heading">Consumer clients</h2>
+  <button type="button" className="button secondary" disabled={busy} onClick={()=>{setError('');void load().catch(e=>setError(e instanceof Error?e.message:'Refresh failed'));}}>Refresh client inventory</button>
   {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {result ? <>
    <p role="status">{availabilityLabels[result.availability]}</p>
    {result.configuration && <p>Configured environment: {result.configuration.environment} · Nexus resource: <code>{result.configuration.resource}</code></p>}
-   {!result.inventory.schemaReady && <p>Purpose-specific registration schema is incomplete.</p>}
+   <p>{result.inventory.schemaReady ? 'Purpose-specific registration schema is available.' : 'Purpose-specific registration schema is incomplete.'}</p>
    {result.inventory.truncated && <p>Showing the first 200 registrations.</p>}
-   {!result.inventory.clients.length ? <p>No Consumer registrations found in this database.</p> :
-    <table>
-     <caption>Nexus Consumer API client inventory</caption>
-     <thead><tr><th scope="col">Application</th><th scope="col">Purpose</th><th scope="col">Environment</th><th scope="col">Client identifier</th><th scope="col">Client status</th><th scope="col">Nexus resource</th><th scope="col">Registration</th><th scope="col">Administration</th></tr></thead>
+   {!result.inventory.clients.length ? <p>No Consumer registrations returned.</p> :
+    <div className="consumer-inventory-scroll" role="region" aria-labelledby="consumer-inventory-caption" tabIndex={0}>
+    <table className="consumer-inventory">
+     <caption id="consumer-inventory-caption">Registered Consumer clients</caption>
+     <thead><tr><th scope="col">Application</th><th scope="col">Environment</th><th scope="col">Client identifier</th><th scope="col">Client status</th><th scope="col">Nexus resource</th><th scope="col">Registration</th><th scope="col">Administration</th></tr></thead>
      <tbody>{result.inventory.clients.map(client => <tr key={client.client_id}>
-      <td>{client.application}</td><td>Nexus Consumer API</td><td>{client.environment}</td>
+      <th scope="row">{client.application}</th><td>{client.environment}</td>
       <td><code>{client.client_id}</code></td><td>{client.status}</td>
       <td>{client.resources.length ? client.resources.join(', ') : 'No verified resource link'}</td>
       <td>{client.registration_ready ? 'Registration linked' : 'Review required'}</td>
       <td>{result.availability === 'available' && result.configuration?.environment === client.environment
         && client.registration_ready && client.resources.includes(result.configuration.resource) ? 'Available' : 'Unavailable'}</td>
      </tr>)}</tbody>
-    </table>}
+    </table></div>}
+   <p className="muted">Public JWKS documents and key thumbprints are unavailable through this inventory. Client details list public key IDs when available.</p>
+   {!data&&<p className="muted">Detailed OAuth configuration, lifecycle actions and journal entries are unavailable for this deployment.</p>}
+   <p className="muted">IG lifecycle actions use the existing server-approved workflow. Its approval status is unavailable here.</p>
   </> : !error && <p>Loading Consumer inventory…</p>}
   {data && <>
    {!data.schemaReady&&<p role="status">Read-only: candidate migration 0012 requires separate approval and application. Existing OIDC clients remain available.</p>}
@@ -109,9 +119,13 @@ export function ConsumerAdministration(){
     <button type="submit" className="button" disabled={busy||blocked}>{busy?'Provisioning disabled consumer client…':'Provision disabled Nexus Consumer API client'}</button>
    </form>
    <h3>Consumer registrations and operation grants</h3>
-   {!data.clients.length?<p>No Nexus Consumer API client is registered.</p>:<ul>{data.clients.map(c=><li key={c.oauth_client_id}><code>{c.oauth_client_id}</code> · {c.environment} · {c.provider_present?(c.disabled===null?'status unknown':c.disabled?'disabled':'enabled'):'provider record missing'} · {c.authentication_method} · {c.binding_present?'binding recorded':'binding missing'}
-    <p>PKCE: {c.pkce?'required':'absent'} · DPoP: {c.dpop?'required':'absent'} · consent: {c.skip_consent?'skipped':'explicit'} · client generation: {c.epoch_enabled===false?'disabled':c.epoch_enabled===true?'enabled':'missing'}</p>
-    <p>Scopes: {(c.scopes??[]).join(' ')}<br/>Public key IDs: {(c.public_key_ids??[]).join(', ')||'none'}</p>
+   {!data.clients.length?<p>No Nexus Consumer API client is registered.</p>:<ul>{data.clients.map(c=><li key={c.oauth_client_id}><strong>{data.applications.find(a=>a.id===c.application_id)?.name??c.application_id}</strong> · <code>{c.oauth_client_id}</code> · {c.environment} · {c.provider_present?(c.disabled===null?'status unknown':c.disabled?'disabled':'enabled'):'provider record missing'} · {c.authentication_method} · {c.binding_present?'binding recorded':'binding missing'}
+    <p>Client generation: {c.epoch_enabled===false?'disabled':c.epoch_enabled===true?'enabled':'missing'}</p>
+    {c.provider_present && <>
+     <p>PKCE: {c.pkce===null?'unknown':c.pkce?'required':'absent'} · DPoP: {c.dpop===null?'unknown':c.dpop?'required':'absent'} · consent: {c.skip_consent===null?'unknown':c.skip_consent?'skipped':'explicit'}</p>
+     <p>Registered callbacks: {c.redirect_uris?.length ? c.redirect_uris.join(', ') : 'Unavailable'}</p>
+     <p>Scopes: {c.scopes?.join(' ')||'none'}<br/>Public key IDs: {c.public_key_ids.join(', ')||'none'}</p>
+    </>}
     <ul>{data.operations.filter(o=>o.client_id===c.oauth_client_id).map(o=><li key={o.operation}>{o.operation}: {o.enabled?'configured':'disabled'}</li>)}</ul></li>)}</ul>}
    <h3>Administration journal and reconciliation</h3><p>Up to 50 actions, incomplete actions first. Provisioning and operation grants are audited together. Started or failed actions require review; status refresh performs no writes.</p>
    {!data.journal.length?<p>No administration actions recorded.</p>:<ul>{data.journal.map(j=><li key={j.request_id}><code>{j.request_id}</code> · {j.action} · <strong>{j.state}</strong> · {j.created_at} · {j.reason}{j.client_id&&<> · client <code>{j.client_id}</code></>}</li>)}</ul>}
