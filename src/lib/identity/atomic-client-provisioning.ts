@@ -35,7 +35,7 @@ export async function createDisabledOAuthClient<Options extends BetterAuthOption
   const row=await trx.findOne<Record<string,unknown>>({model:'oauthClient',where});
   const links=await trx.findMany<{resourceId:string}>({model:'oauthClientResource',where});
   if(!row || row.disabled!==true || row.clientSecret!=null || row.jwksUri!=null || !Array.isArray(row.clientCredentialsScopes) || row.clientCredentialsScopes.length || row.applicationType!=='web' || state.pendingHooks.length)return unavailable();
-  verify({client_id:row.clientId,disabled:row.disabled,token_endpoint_auth_method:row.tokenEndpointAuthMethod,
+  verify({client_id:row.clientId,disabled:row.disabled,token_endpoint_auth_method:row.tokenEndpointAuthMethod,application_type:row.applicationType,
    require_pkce:row.requirePKCE,dpop_bound_access_tokens:row.dpopBoundAccessTokens,skip_consent:row.skipConsent,
    subject_type:row.subjectType,redirect_uris:row.redirectUris,grant_types:row.grantTypes,response_types:row.responseTypes,
    scope:Array.isArray(row.scopes)?row.scopes.join(' '):undefined,jwks:typeof row.jwks==='string'?JSON.parse(row.jwks):row.jwks,resources:links.map(link=>link.resourceId).sort()});

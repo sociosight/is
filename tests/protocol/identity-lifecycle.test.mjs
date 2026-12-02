@@ -392,6 +392,13 @@ test('Identity lifecycle: pinned provider, additive migration and shared Postgre
     await assert.rejects(pool.query('TRUNCATE identity_credential_epochs'));
   });
   if(process.env.IS_IDENTITY_ADMIN_TESTS==='1')await (await import('./identity-administration.mjs')).runAdministrationTests(t,{pool,user,login,policy,jkt,proof});
-  if(process.env.IS_CONSUMER_RUNTIME_TESTS==='1')await (await import('./nexus-consumer-runtime.mjs')).runConsumerRuntimeTests(t,{pool,user,login,sender,jwk,jkt,proof,policy,actor,authorize,legacyClient});
+  if(process.env.IS_CONSUMER_RUNTIME_TESTS==='1'){
+    const {runConsumerRuntimeTests}=await import('./nexus-consumer-runtime.mjs');
+    const fixture={pool,user,login,sender,jwk,jkt,proof,policy,actor,authorize,legacyClient};
+    await runConsumerRuntimeTests(t,fixture);
+    await t.test('IG Consumer protocol and Prime tenancy on isolated PostgreSQL',async ig=>{
+      await runConsumerRuntimeTests(ig,fixture,{ig:true});
+    });
+  }
 
 });

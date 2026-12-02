@@ -13,38 +13,69 @@ import {createConsumerHandler} from '../../src/lib/nexus-consumer/http.ts';
 import {createMembershipHandler} from '../../src/lib/nexus-memberships/http.ts';
 import {createMembershipService} from '../../src/lib/nexus-memberships/service.ts';
 import {createDpopNonceService} from '../../src/lib/identity/dpop-nonce.ts';
-export async function runConsumerRuntimeTests(t,f){
- const {pool,user,login,jkt,proof,policy,actor,authorize}=f;
- const {issuer,audience}=policy,origin=new URL(issuer).origin,callback='https://bff.example.test/callback';
- const publicOrigin=new URL(audience).origin,operation='sandcastle:tenant.use';
+import {inResourceAdministration} from '../../src/lib/identity/administration.ts';
+import {igTenantAccessOperation} from '../../src/lib/identity/ig-consumer-approval.ts';
+import {provisionIgFixture} from './ig-consumer-registration.mjs';
+export async function runConsumerRuntimeTests(t,f,{ig=false}={}){
+ const {pool,user,login,jkt,proof,actor,authorize}=f;
+ const policy=ig?{...f.policy,environment:'production'}:f.policy;
+ const {issuer,audience}=policy,origin=new URL(issuer).origin,callback=ig?'https://ig.example.test/callback':'https://bff.example.test/callback';
+ const bffOrigin=new URL(callback).origin;
+ const publicOrigin=new URL(audience).origin,operation=ig?igTenantAccessOperation:'sandcastle:tenant.use';
  const scopes=['nexus:tenants:read','nexus:membership:self','nexus:entitlements:read','nexus:access:evaluate'];
- let auth;const integration=createConsumerIdentityIntegration(pool,{enabled:true,policy,authorize,
-   jwksFetch:()=>auth.api.getJwks(),reservations:async()=>(await auth.$context).internalAdapter});
+ let auth;const integrationOptions={enabled:true,policy,authorize,
+   jwksFetch:()=>auth.api.getJwks(),reservations:async()=>(await auth.$context).internalAdapter};
+ const integration=createConsumerIdentityIntegration(pool,integrationOptions);
  auth=betterAuth({baseURL:origin,secret:'synthetic-lifecycle-secret-000000000000000000',database:pool,emailAndPassword:{enabled:false},
   disabledPaths:['/token'],logger:{disabled:true},rateLimit:{enabled:false},hooks:{before:integration.before,after:integration.after},
   plugins:[jwt({disableSettingJwtHeader:true}),testUtils(),oauthProvider({loginPage:'/sign-in',consentPage:'/consent',
    clientPrivileges:async()=>true,allowDynamicClientRegistration:false,allowUnauthenticatedClientRegistration:false,
+   ...(ig?{resourcePrivileges:async ({user,action,resourceId})=>!!user?.id&&inResourceAdministration(user.id,action,resourceId)}:{}),
    scopes:['openid','profile','email',...scopes],enforcePerClientResources:true,storeTokens:'hashed',accessTokenExpiresIn:300,
    extensions:[integration.extension],dpop:{signingAlgorithms:['ES256'],proofMaxAgeSeconds:60}})]});
  const ctx=await auth.$context;
- await ctx.adapter.update({model:'oauthResource',where:[{field:'identifier',value:audience}],update:{allowedScopes:scopes}});
+ await ctx.adapter.update({model:'oauthResource',where:[{field:'identifier',value:audience}],update:{allowedScopes:scopes,accessTokenTtl:300,signingAlgorithm:'EdDSA',dpopBoundAccessTokensRequired:true}});
  const signing=await generateKeyPair('ES256',{extractable:true}),pub={...await exportJWK(signing.publicKey),kid:randomUUID(),alg:'ES256',use:'sig'},priv=await exportJWK(signing.privateKey);
- const client=await auth.api.adminCreateOAuthClient({headers:login.headers,body:{client_name:'Sandcastle fixture',redirect_uris:[callback],
+ const app=randomUUID();await pool.query('INSERT INTO nexus_applications(id,app_key,name) VALUES($1,$2,$3)',[app,ig?'ig':'sandcastle',ig?'IG':'Sandcastle']);
+ let client,igRegistration;
+ if(ig){
+  igRegistration=await provisionIgFixture(t,{auth,pool,policy,user,login,app,callback,pub,legacyClient:f.legacyClient});
+  client={client_id:igRegistration.clientId};
+ }else{
+ client=await auth.api.adminCreateOAuthClient({headers:login.headers,body:{client_name:'Sandcastle fixture',redirect_uris:[callback],
   grant_types:['authorization_code'],response_types:['code'],token_endpoint_auth_method:'private_key_jwt',jwks:{keys:[pub]},
   require_pkce:true,skip_consent:true,scope:scopes.join(' '),resources:[audience],dpop_bound_access_tokens:true}});
- const app=randomUUID();await pool.query("INSERT INTO nexus_applications(id,app_key,name) VALUES($1,'sandcastle','Sandcastle')",[app]);
  await pool.query(`INSERT INTO nexus_application_oauth_clients(application_id,environment,oauth_client_id,redirect_uris,created_by,purpose)
  VALUES($1,'development',$2,'[]',$3,'nexus_consumer')`,[app,client.client_id,user.id]);
  await integration.registry.configureBinding({clientId:client.client_id,applicationId:app,scopes},actor());
  await pool.query(`INSERT INTO nexus_consumer_operations(issuer,client_id,audience,environment,operation,enabled) VALUES($1,$2,$3,'development',$4,true)`,[issuer,client.client_id,audience,operation]);
- const authorizeCode=async(sessionHeaders=login.headers)=>{
+ }
+ const requestAuthorization=async(sessionHeaders=login.headers)=>{
   const q=new URLSearchParams({client_id:client.client_id,redirect_uri:callback,response_type:'code',scope:scopes.join(' '),resource:audience,
     state:randomUUID(),code_challenge:await generateCodeChallenge('a'.repeat(64)),code_challenge_method:'S256',dpop_jkt:jkt});
-  const res=await auth.handler(new Request(issuer+'/oauth2/authorize?'+q,{headers:sessionHeaders}));
-  const text=await res.text();assert.ok(res.status<400, text);
-  const location=res.headers.get('location')??JSON.parse(text).url;assert.ok(location);
-  return new URL(location).searchParams.get('code');
+  return auth.handler(new Request(issuer+'/oauth2/authorize?'+q,{headers:sessionHeaders}));
  };
+ const locationFrom=async response=>{
+  const body=await response.text();assert.ok(response.status<400,body);
+  const location=response.headers.get('location')??JSON.parse(body).url;assert.ok(location);
+  return new URL(location);
+ };
+ const authorizeCode=async(sessionHeaders=login.headers)=>{
+  const redirect=await locationFrom(await requestAuthorization(sessionHeaders));
+  if(ig&&redirect.pathname==='/consent'){
+   const consent=await auth.handler(new Request(issuer+'/oauth2/consent',{method:'POST',
+    headers:{...Object.fromEntries(sessionHeaders),'content-type':'application/json',origin},
+    body:JSON.stringify({accept:true,oauth_query:redirect.search.slice(1)})}));
+   return (await locationFrom(consent)).searchParams.get('code');
+  }
+  return redirect.searchParams.get('code');
+ };
+ if(ig)await t.test('IG: disabled client denies OAuth before independent activation and explicit consent',async()=>{
+  assert.equal((await requestAuthorization()).status,403);
+  const activate=igRegistration.approved('enable',client.client_id);
+  const receipt=await activate();assert.equal(receipt.disabled,false);assert.deepEqual(await activate(),receipt);
+  const consent=await locationFrom(await requestAuthorization());assert.equal(consent.pathname,'/consent');
+ });
  const redeem=async code=>{
   const assertion=await signPrivateKeyJwtClientAssertion({clientId:client.client_id,tokenEndpoint:issuer+'/oauth2/token',privateKeyJwk:priv,kid:pub.kid,algorithm:'ES256',expiresIn:60});
   const res=await auth.handler(new Request(issuer+'/oauth2/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',DPoP:await proof(undefined,issuer+'/oauth2/token','POST')},
@@ -58,7 +89,7 @@ export async function runConsumerRuntimeTests(t,f){
   assert.equal((await pool.query('SELECT 1 FROM identity_consumer_codes WHERE client_id=$1',[client.client_id])).rowCount,1);
  });
  const nonce=createDpopNonceService(integration.registry);let nonceValue=await nonce.issue(jkt);
- const deps={enabled:()=>true,ready:()=>true,publicOrigin,transportOrigin:"https://0.0.0.0:5180",service:createConsumerService(integration.boundary),trustedMutationOrigin:async r=>r.headers.get('origin')==='https://bff.example.test'};
+ const deps={enabled:()=>true,ready:()=>true,publicOrigin,transportOrigin:"https://0.0.0.0:5180",service:createConsumerService(integration.boundary),trustedMutationOrigin:async r=>r.headers.get('origin')===bffOrigin};
  const handlers=Object.fromEntries(['tenants','membership','entitlements','decision'].map(op=>[op,createConsumerHandler(deps,op)]));
  const dispatch=async(req)=>{
    const path=new URL(req.url).pathname;let match;
@@ -79,7 +110,8 @@ export async function runConsumerRuntimeTests(t,f){
  const base='http://127.0.0.1:'+server.address().port;
  const call=async(path,{method='GET',body,access=token,extra={},signed}={})=>{
   const url=audience+path;const headers={host:new URL(publicOrigin).host,authorization:`DPoP ${access}`,DPoP:signed??await proof(access,url,method,{nonce:nonceValue}),...extra};
-  if(method==='POST'){headers['content-type']='application/json';headers.origin??='https://bff.example.test';}
+  if(extra.DPoP===null)delete headers.DPoP;
+  if(method==='POST'){headers['content-type']='application/json';headers.origin??=bffOrigin;}
   // Native HTTP client preserves the explicit external Host; fetch may replace it.
   const res=await new Promise((resolve,reject)=>{
     const req=httpRequest(base+new URL(url).pathname+new URL(url).search,{method,headers},res=>{
@@ -90,7 +122,7 @@ export async function runConsumerRuntimeTests(t,f){
  };
  const decision=(tenant,more={})=>call('/access-decisions',{method:'POST',body:{tenantId:tenant,applicationId:app,operation,...more}});
  const makeTenant=async(key,{governed=true,member=true,entitled=true,status='active'}={})=>{
-  const id=randomUUID();await pool.query('INSERT INTO nexus_tenants(id,tenant_key,name,status) VALUES($1,$2,$2,$3)',[id,key,status]);
+  const id=randomUUID();await pool.query('INSERT INTO nexus_tenants(id,tenant_key,name,status) VALUES($1,$2,$2,$3)',[id,ig?'ig-'+key:key,status]);
   if(governed){const tx=await pool.connect();try{await tx.query('BEGIN');await tx.query('INSERT INTO nexus_tenant_membership_governance(tenant_id) VALUES($1)',[id]);
    await tx.query(`INSERT INTO nexus_tenant_memberships(tenant_id,user_id,role,status,created_by,updated_by) VALUES($1,$2,'owner','active',$2,$2)`,[id,user.id]);await tx.query('COMMIT');}finally{tx.release();}}
   // member=false means visibility denied through tenant-specific different owner fixture below.
@@ -106,13 +138,13 @@ export async function runConsumerRuntimeTests(t,f){
  });
  await t.test('Stage 2D HTTP: zero, one, multiple eligible tenants and bound pagination',async()=>{
   let r=await call('/me/tenants');assert.equal(r.status,200);assert.equal(r.body.tenants.length,0);
-  const first=await makeTenant('alpha');r=await call('/me/tenants');assert.equal(r.body.tenants.length,1);assert.equal(r.body.tenants[0].tenant.id,first);assert.equal(r.body.tenants[0].tenant.key,'alpha');
+  const first=await makeTenant('alpha');r=await call('/me/tenants');assert.equal(r.body.tenants.length,1);assert.equal(r.body.tenants[0].tenant.id,first);assert.equal(r.body.tenants[0].tenant.key,ig?'ig-alpha':'alpha');
   await makeTenant('bravo');r=await call('/me/tenants?limit=1');assert.equal(r.body.tenants.length,1);assert.ok(r.body.nextCursor);
   const next=await call('/me/tenants?limit=1&cursor='+r.body.nextCursor);assert.equal(next.status,200);assert.equal(next.body.tenants.length,1);assert.notEqual(next.body.tenants[0].tenant.id,r.body.tenants[0].tenant.id);
   assert.equal((await call('/me/tenants?limit=2&cursor='+r.body.nextCursor)).status,400);
   assert.equal((await call('/me/tenants?userId=arbitrary')).status,400);
  });
- let tenant=await makeTenant('runtime');
+ let tenant=await makeTenant(ig?'prime':'runtime');
  await t.test('Stage 2D HTTP: membership, own-app entitlement and bounded decisions',async()=>{
   assert.equal((await call(`/tenants/${tenant}/membership`)).body.membership.role,'owner');
   assert.equal((await call(`/tenants/${tenant}/applications/${app}/entitlements`)).body.effective,true);
@@ -120,13 +152,14 @@ export async function runConsumerRuntimeTests(t,f){
   const r=await decision(tenant);assert.equal(r.status,200);assert.equal(r.body.allowed,true);
   assert.equal(r.body.actor.subject,user.id);assert.equal(r.body.target.operation,operation);assert.ok(Date.parse(r.body.validUntil)-Date.parse(r.body.evaluatedAt)<=5000);
   assert.equal((await decision(tenant,{operation:'not:approved'})).body.allowed,false);
+  if(ig)assert.equal((await decision(tenant,{operation:'sandcastle:tenant.access'})).body.allowed,false);
   assert.equal((await decision(tenant,{applicationId:randomUUID()})).body.allowed,false);
   assert.equal((await decision(tenant,{actor:{userId:'forged'}})).status,400);
   assert.equal((await call('/me/tenants',{extra:{'x-user-id':'forged'}})).status,400);
   assert.equal((await call('/access-decisions',{method:'POST',body:{tenantId:tenant,applicationId:app,operation},extra:{origin:'https://evil.example.test'}})).status,403);
  });
  await t.test('Stage 2D HTTP: another registered human cannot discover or access this user tenant',async()=>{
-  const outsider=await ctx.test.saveUser(ctx.test.createUser({email:'outsider-runtime@example.test',emailVerified:true}));
+  const outsider=await ctx.test.saveUser(ctx.test.createUser({email:ig?'outsider-ig@example.test':'outsider-runtime@example.test',emailVerified:true}));
   const session=await ctx.test.login({userId:outsider.id});
   const result=await redeem(await authorizeCode(session.headers));assert.equal(result.status,200);
   const access=result.body.access_token;
@@ -143,6 +176,7 @@ export async function runConsumerRuntimeTests(t,f){
   await pool.query("UPDATE nexus_applications SET status='active' WHERE id=$1",[app]);
  });
  await t.test('Stage 2D HTTP: nonce challenge, identical-proof replay, bad hash and token substitution',async()=>{
+  assert.equal((await call('/me/tenants',{extra:{DPoP:null}})).status,401);
   const badProof=await proof(token,audience+'/me/tenants','GET',{nonce:'wrong'});
   const challenged=await call('/me/tenants',{signed:badProof});assert.equal(challenged.status,401);assert.ok(challenged.headers.get('dpop-nonce'));nonceValue=challenged.headers.get('dpop-nonce');
   const signed=await proof(token,audience+'/me/tenants','GET',{nonce:nonceValue});
@@ -152,10 +186,17 @@ export async function runConsumerRuntimeTests(t,f){
   assert.equal((await call('/me/tenants',{extra:{cookie:'is_session=forged'}})).status,401);
  });
  await t.test('Stage 2D HTTP: signed wrong-audience, ID, expired, forged actor and unregistered JWTs reject',async()=>{
-  for(const [override,typ] of [[{aud:'https://wrong.example.test'},'at+jwt'],[{aud:client.client_id},'JWT'],[{exp:Math.floor(Date.now()/1000)-1},'at+jwt'],[{sub:'another-user'},'at+jwt'],[{jti:randomUUID()},'at+jwt']]){
+  for(const [override,typ] of [[{iss:'https://wrong.example.test/api/auth'},'at+jwt'],[{client_id:f.legacyClient.client_id},'at+jwt'],[{aud:'https://wrong.example.test'},'at+jwt'],[{aud:client.client_id},'JWT'],[{exp:Math.floor(Date.now()/1000)-1},'at+jwt'],[{sub:'another-user'},'at+jwt'],[{jti:randomUUID()},'at+jwt']]){
     const access=await signJWT({context:ctx},{payload:{...decodeJwt(token),...override},header:{typ}});
     assert.equal((await call('/me/tenants',{access})).status,401);
   }
+ });
+ if(ig)await t.test('IG: another environment rejects the production client and credential',async()=>{
+  const wrong=createConsumerIdentityIntegration(pool,{...integrationOptions,policy:{...policy,environment:'development'}});
+  const handler=createConsumerHandler({...deps,service:createConsumerService(wrong.boundary)},'tenants');
+  const url=audience+'/me/tenants';
+  const request=new Request(url,{headers:{host:new URL(publicOrigin).host,authorization:`DPoP ${token}`,DPoP:await proof(token,url,'GET',{nonce:nonceValue})}});
+  assert.equal((await handler(request)).status,401);
  });
  await t.test('Stage 2D: stale authorization code and old JWT never revive after generation invalidation',async()=>{
   const code=await authorizeCode();await integration.registry.invalidate('client',client.client_id,actor());await integration.registry.invalidate('client',client.client_id,actor(),true);
@@ -181,13 +222,13 @@ export async function runConsumerRuntimeTests(t,f){
   try{assert.equal((await decision(tenant)).status,503);}finally{await pool.query('DROP TRIGGER fail_consumer_audit ON nexus_consumer_audit;DROP FUNCTION fail_consumer_audit()');}
  });
  await t.test('Stage 2D HTTP: concurrent revocation snapshots and response expiration',async()=>{
-  const other=await ctx.test.saveUser(ctx.test.createUser({email:'second-owner@example.test',emailVerified:true}));
+  const other=await ctx.test.saveUser(ctx.test.createUser({email:ig?'ig-second-owner@example.test':'second-owner@example.test',emailVerified:true}));
   await pool.query(`INSERT INTO nexus_tenant_memberships(tenant_id,user_id,role,status,created_by,updated_by) VALUES($1,$2,'admin','active',$3,$3)`,[tenant,other.id,user.id]);
   for(const kind of ['entitlement','membership']){
     let signal,release;const captured=new Promise(r=>signal=r),resume=new Promise(r=>release=r);
     const boundary={run:(req,scopes,work)=>integration.boundary.run(req,scopes,async(...args)=>{signal();await resume;return work(...args);})};
     const handler=createConsumerHandler({...deps,service:createConsumerService(boundary)},'decision');
-    const request=async()=>new Request(audience+'/access-decisions',{method:'POST',headers:{host:new URL(publicOrigin).host,'content-type':'application/json',origin:'https://bff.example.test',authorization:`DPoP ${token}`,DPoP:await proof(token,audience+'/access-decisions','POST',{nonce:nonceValue})},body:JSON.stringify({tenantId:tenant,applicationId:app,operation})});
+    const request=async()=>new Request(audience+'/access-decisions',{method:'POST',headers:{host:new URL(publicOrigin).host,'content-type':'application/json',origin:bffOrigin,authorization:`DPoP ${token}`,DPoP:await proof(token,audience+'/access-decisions','POST',{nonce:nonceValue})},body:JSON.stringify({tenantId:tenant,applicationId:app,operation})});
     const pending=handler(await request());await captured;
     if(kind==='entitlement')await pool.query('UPDATE nexus_entitlements SET enabled=false WHERE tenant_id=$1 AND application_id=$2',[tenant,app]);
     else await pool.query("UPDATE nexus_tenant_memberships SET status='inactive' WHERE tenant_id=$1 AND user_id=$2",[tenant,user.id]);
@@ -214,8 +255,19 @@ export async function runConsumerRuntimeTests(t,f){
   const req=new Request(audience+'/management',{headers:{authorization:`DPoP ${token}`,DPoP:await proof(token,audience+'/management','GET',{nonce:nonceValue})}});
   assert.equal((await management(req,{tenantId:tenant})).status,401);
  });
- await (await import('./nexus-internal-eligibility.mjs')).runInternalEligibilityTests(t,{pool,user,login,auth,integration,client,app,operation,call,decision,actor});
- await (await import('./identity-admission.mjs')).runAdmissionTests(t,{pool,user,login,auth,integration,client,app,operation,call,decision,actor,policy,jkt,proof,priv,pub,authorizeCode,redeem,legacyClient:f.legacyClient});
+ if(!ig){
+  await (await import('./nexus-internal-eligibility.mjs')).runInternalEligibilityTests(t,{pool,user,login,auth,integration,client,app,operation,call,decision,actor});
+  await (await import('./identity-admission.mjs')).runAdmissionTests(t,{pool,user,login,auth,integration,client,app,operation,call,decision,actor,policy,jkt,proof,priv,pub,authorizeCode,redeem,legacyClient:f.legacyClient});
+ }else await t.test('IG: approved disable denies old credentials and separate recovery requires fresh issuance',async()=>{
+  const stale=token;
+  await igRegistration.approved('disable',client.client_id)();
+  assert.equal((await call('/me/tenants')).status,401);
+  assert.equal((await requestAuthorization()).status,403);
+  await igRegistration.approved('enable',client.client_id)();
+  assert.equal((await call('/me/tenants',{access:stale})).status,401);
+  const fresh=await redeem(await authorizeCode());assert.equal(fresh.status,200);token=fresh.body.access_token;
+  assert.equal((await decision(tenant)).body.allowed,true);
+ });
  await t.test('Stage 2D HTTP: revoked credentials and default gate deny',async()=>{
   await integration.registry.revokeToken(decodeJwt(token).jti,actor());assert.equal((await call('/me/tenants')).status,401);
   const off=createConsumerHandler({...deps,enabled:()=>false},'tenants');assert.equal((await off(new Request(audience+'/me/tenants'))).status,404);
