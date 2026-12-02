@@ -186,3 +186,31 @@ ROLLBACK;
 5. With independent enablement approval, enable only the recorded client and approved pilot access. Verify private-key JWT, PKCE, explicit consent, DPoP, single-audience issuance, stable subject mapping, same-tenant decisions and cross-tenant denial. Keep general administration disabled. End the pilot by denying the client epoch, disabling the native client and revoking affected credentials through the separately approved revocation path. Verify subsequent issuance and access denial and preserve audit records. Roll back the application and gates if required while retaining revocation state and records.
 
 The production registration and activation sequence is design-only pending contract review and target evidence. This checkpoint includes fail-closed configuration regression coverage and no production provisioning capability.
+
+## IS-CONSUMER-PROD#0001C Production IS with a Development consumer
+
+This profile is distinct from a future Sandcastle Production registration. IS is the production-hosted issuer and resource server. The approved Sandcastle BFF and its client registration stay in `development`. The future `studio.castleworld.app` deployment is outside this release.
+
+### Registration evidence and release prerequisite
+
+The historical LAN Development receipt proves only the registration at the local issuer. Verify the production-hosted record by resolving the exact canonical Sandcastle application UUID and joining its purpose-specific `development` association to the native client, native resource link, Identity binding and operation grant. Use the already approved read-only Debian target verification and ledger procedure above. In the same read-only snapshot, confirm:
+
+- Native client ID and status, exact registered HTTPS callback, public ES256 key IDs and approved public JWKS fingerprint, Authorization Code, required PKCE, `private_key_jwt`, DPoP and explicit consent.
+- Exactly one enabled binding for the approved issuer, audience, client, application and Development environment. Verify the matching native resource and the four human scopes listed in the [Sandcastle handoff](SANDCASTLE-M11-NEXUS-HANDOFF.md), plus the enabled `sandcastle:tenant.access` operation. Verify client generation state and application status.
+- Existing active pilot membership and application-entitlement records against the approved test identities and tenants. Record stable identifiers through the approved private channel. Exclude credentials, raw key documents, sessions and tokens from the release record.
+
+A missing, differently bound or ambiguous registration stops this release. A disabled client requires separate action-specific approval before enablement. A registration bound to the LAN issuer or audience is ineligible for the Vercel issuer. Reuse only the already verified Vercel-hosted registration and its existing Development credentials.
+
+### Compatibility proposal
+
+The current runtime constructs one Consumer profile. `NEXUS_CONSUMER_ENVIRONMENT` selects the registered client environment used at consent, issuance, resource authorization and eligibility checks. It is independent of the Vercel host environment. Setting it to `production` would deny a correctly registered Development client. Setting it to `development` scopes the deployment to the entire matching Development registration class. The current runtime has no single-client pilot selector.
+
+Review a default-deny selector for the exact server-approved client ID and canonical application UUID under the existing fixed issuer, resource and Development environment. Apply it before consent and code authorization, at token issuance and redemption, and in the resource/eligibility and operation checks. Match against the live Identity binding, purpose-specific Nexus association and native provider state within the same authorization snapshot. A request's client or environment fields cannot establish an approved registration. Unset, ambiguous or mismatched pilot policy must deny. Preserve the existing code and token generation checks and protected provider mutation behavior. Do not add a broader environment allowlist or production administration endpoint. If more environments are later needed, each requires a reviewed registration profile.
+
+After an approved release checkpoint, retain the canonical IS issuer and set `NEXUS_CONSUMER_RESOURCE=https://sandcastle-auth.vercel.app/api/nexus/v1` only after exact discovery and database binding verification. Use `NEXUS_CONSUMER_ENVIRONMENT=development` and the reviewed pilot selector. Configure `NEXUS_CONSUMER_TRUSTED_ORIGINS` with the exact verified Development BFF HTTPS Origin. The callback is the native registration's exact HTTPS URI. Leave `NEXUS_CONSUMER_DIRECT_HTTPS_ORIGIN` unset on Vercel and keep `NEXUS_OAUTH_ADMIN_ENABLED=false`. Separately approve `IDENTITY_NEXUS_CREDENTIALS_ENABLED=true`, `NEXUS_MEMBERSHIPS_ENABLED=true` and `NEXUS_CONSUMER_API_ENABLED=true` after the canary build, schema reconciliation, role-matrix checks and rollback rehearsal. Require default-off acceptance before activation. No membership, entitlement or credential changes are implicit in configuration approval.
+
+### Live pilot acceptance
+
+Use the existing Development BFF and the approved pilot identities. Verify existing IS OIDC login before and after activation. Use the dedicated Consumer client to exercise consent and Authorization Code + PKCE, then confirm DPoP-bound issuance for the exact Vercel issuer and resource. Verify tenant discovery, self-membership, entitlement reads and access decisions with authorized tenants. Check cross-tenant denial in both directions, proof replay, wrong audience, wrong client and expired credentials. Rehearse membership and entitlement revocation in disposable PostgreSQL and verify previously issued credentials fail with the new live state. Any live revocation exercise must use separately approved pilot fixtures and a reviewed restoration plan. Check dependency outage and conflicting registrations in isolation. Close the window with OIDC availability and Consumer deny/rollback evidence.
+
+The database target, registration, BFF Origin and callback are unverified, and authenticated live acceptance has not run. This checkpoint is a contract proposal and adds no runtime capability.
