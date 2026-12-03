@@ -13,7 +13,16 @@ export function consumerPolicy() {
   }
 }
 
-/** Vercel deployment metadata also blocks writes on hosted previews and production. */
+/** Legacy credential incident commands are restricted to local Development. */
 export function isDevelopmentCredentialAdministration(environment: string, deployment = process.env.VERCEL_ENV) {
   return environment === 'development' && (deployment === undefined || deployment === 'development');
+}
+
+/** A Production issuer may serve separately registered Consumer environments.
+ * Other deployments retain their configured cohort and registry isolation.
+ */
+export function consumerRegistryEnvironments(environment: string, deployment = process.env.VERCEL_ENV) {
+  return deployment === 'production'
+    ? ['development', 'staging', 'production']
+    : [environment];
 }

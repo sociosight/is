@@ -130,3 +130,15 @@ test('bind-origin transport preserves external DPoP target, method, nonce, hash,
   for(const vector of [{htu:bind+new URL(url).pathname},{htu:url+'/wrong'},{htm:'POST'},{ath:'wrong'},{nonce:'wrong'}])
     await rejects(fixture(),await transport(vector),'invalid_dpop_proof');
 });
+
+test('a verified client registry classification binds the resource nonce and issuance lookup', async () => {
+  const adapter=fixture({dependencies:{
+    resolveEnvironment:async clientId=>clientId==='client'?'staging':null,
+    nonce:{validate:async ({environment})=>assert.equal(environment,'staging')},
+  }});
+  const access=await token({environment:'production'});
+  const presented=await request(access);
+  const result=await adapter.validateAccessCredential(presented,requirements);
+  assert.equal(result.environment,'staging');
+  await rejects(adapter,await request(await token({client_id:'unregistered',environment:'staging'})));
+});

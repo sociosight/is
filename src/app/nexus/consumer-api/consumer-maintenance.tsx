@@ -1,43 +1,70 @@
-"use client";
-import {useRef,useState} from 'react';
-import type {FormEvent} from 'react';
+'use client';
 
-/** Existing administration capabilities; purpose-specific provisioning lives in its own form. */
-export function ConsumerMaintenance({clientIds,resourceExists,onRecorded}:{clientIds:string[];resourceExists:boolean;onRecorded:()=>Promise<void>}){
- const [action,setAction]=useState('disable'),[clientId,setClientId]=useState(''),[jwks,setJwks]=useState(''),[assertion,setAssertion]=useState('');
- const [tokenId,setTokenId]=useState(''),[kind,setKind]=useState('session'),[key,setKey]=useState(''),[reason,setReason]=useState('');
- const [approved,setApproved]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
- const [receipt,setReceipt]=useState('');const lock=useRef(false);
- async function submit(e:FormEvent<HTMLFormElement>){
-  e.preventDefault();if(!approved||lock.current)return;lock.current=true;setBusy(true);setError('');
-  try{
-   const requestId=crypto.randomUUID();setReceipt(requestId);
-   const body:Record<string,unknown>={action,environment:'development',requestId,reason};
-   if(['disable','enable','keys'].includes(action))body.clientId=clientId;
-   if(action==='keys'){body.jwks=JSON.parse(jwks);body.assertion=assertion;}
-   if(action==='revoke_token')body.tokenId=tokenId;
-   if(action==='invalidate'){body.kind=kind;body.key=key;}
-   const r=await fetch('/api/nexus/registry/applications/oauth/consumer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-   const result=await r.json();if(!r.ok)throw new Error(result.error??'Administration failed');
-   setNotice(`Recorded ${action}. Request ${requestId}. Read back the resulting policy before any further write.`);await onRecorded();
-  }catch(e){setError(`${e instanceof Error?e.message:'Unknown response'}. Stop and reconcile the request; no automatic retry.`);}
-  finally{setAssertion('');setBusy(false);}
- }
- return <details><summary>Consumer lifecycle and Nexus resource administration — separate approval required</summary>
-  <p>These existing actions do not edit OIDC clients. They are separate from disabled-client provisioning and require their own reviewed approval. Status refresh never executes them.</p>
-  <form onSubmit={submit} className="admin-form">
-   <label htmlFor="consumer-maintenance-action">Consumer administration action</label>
-   <select id="consumer-maintenance-action" value={action} disabled={busy||!!receipt} onChange={e=>setAction(e.target.value)}>
-    <option value="disable">Disable consumer client</option><option value="enable">Enable consumer client for fresh credentials</option><option value="keys">Replace consumer public keys and disable</option><option value="revoke_token">Revoke an issued resource token</option><option value="invalidate">Invalidate credential generation</option><option value="resource" disabled={resourceExists}>Register the fixed approved Nexus resource</option>
-   </select>
-   {['disable','enable','keys'].includes(action)&&<><label htmlFor="maintenance-client">Nexus Consumer API client</label><select id="maintenance-client" value={clientId} required onChange={e=>setClientId(e.target.value)}><option value="">Select consumer client</option>{clientIds.map(id=><option key={id}>{id}</option>)}</select></>}
-   {action==='keys'&&<><label htmlFor="maintenance-jwks">Replacement public ES256 JWKS</label><textarea id="maintenance-jwks" required value={jwks} onChange={e=>setJwks(e.target.value)}/><label htmlFor="maintenance-assertion">One-use current-key assertion, audience /api/auth/oauth2/client/rotate-keys, lifetime ≤60 seconds</label><textarea id="maintenance-assertion" autoComplete="off" required value={assertion} onChange={e=>setAssertion(e.target.value)}/></>}
-   {action==='revoke_token'&&<><label htmlFor="maintenance-token">Issued token identifier (not the raw token)</label><input id="maintenance-token" required value={tokenId} onChange={e=>setTokenId(e.target.value)}/></>}
-   {action==='invalidate'&&<><label htmlFor="maintenance-kind">Credential generation</label><select id="maintenance-kind" value={kind} onChange={e=>setKind(e.target.value)}>{['session','user','sender_key','signing_key'].map(k=><option key={k}>{k}</option>)}</select><label htmlFor="maintenance-key">Verified identifier</label><input id="maintenance-key" required value={key} onChange={e=>setKey(e.target.value)}/><p>User generation invalidation blocks resource credentials; it does not suspend a global account.</p></>}
-   {action==='resource'&&<p>Registers only the configured Development Nexus audience with the four reviewed scopes, EdDSA, 300-second maximum and required DPoP. Existing resources are never overwritten.</p>}
-   <label htmlFor="maintenance-reason">Approved reason</label><input id="maintenance-reason" required maxLength={512} value={reason} onChange={e=>setReason(e.target.value)}/>
-   <label><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)}/> I have separate approval for this exact action and target.</label>
-   <button className="button secondary" disabled={!approved||busy||!!receipt} type="submit">Record approved consumer administration action</button>
-  </form>{receipt&&<p>Request <code>{receipt}</code>. Do not resubmit; reconcile the journal first.</p>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
- </details>;
+import type { FormEvent } from 'react';
+
+export type Action = 'provision' | 'register_operation' | 'resource' | 'enable' | 'disable' | 'retire' | 'keys' | 'revoke_token' | 'invalidate';
+export type SubmitAction = (action: Action, fields: Record<string, unknown>, form: HTMLFormElement) => void;
+export const actionLabels: Record<Action, string> = {
+  provision: 'Register disabled client', register_operation: 'Register operation', resource: 'Prepare Nexus resource',
+  enable: 'Enable', disable: 'Disable', retire: 'Retire', keys: 'Rotate public keys',
+  revoke_token: 'Revoke issued token', invalidate: 'Invalidate credential generation',
+};
+
+export function AuditConfirmation({label}: {label: string}) {
+  return <>
+    <label>Audit reason <input name="reason" required maxLength={512} autoComplete="off" /></label>
+    <label className="consumer-check"><input name="confirmed" type="checkbox" required /> {label}</label>
+  </>;
+}
+
+export function ConsumerMaintenance({action, environment, clientId, disabled, submit, cancel}: {
+  action: 'enable'|'disable'|'retire'|'keys'|'resource'; environment: string; clientId?: string;
+  disabled: boolean; submit: SubmitAction; cancel: () => void;
+}) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form=event.currentTarget;
+    const data=new FormData(form);
+    submit(action,{environment,...(clientId ? {clientId} : {}),
+      ...(action==='keys' ? {jwks:data.get('jwks'),assertion:data.get('assertion')} : {})},form);
+  }
+  return <form className="admin-form" onSubmit={handleSubmit}>
+    <h3>{actionLabels[action]}</h3>
+    {clientId&&<p>Client <code>{clientId}</code> · {environment}</p>}
+    {action==='enable'&&<p>The server verifies the disabled registration and its grants before allowing fresh OAuth authorization.</p>}
+    {action==='disable'&&<p>Disablement denies existing access credentials. The client can be enabled again for fresh authorization.</p>}
+    {action==='retire'&&<p>Retirement revokes Consumer access and permanently reserves this client’s application and environment slot.</p>}
+    {action==='keys'&&<>
+      <label>Replacement public JWKS <textarea name="jwks" rows={6} required autoComplete="off" /></label>
+      <label>One-use client assertion <textarea name="assertion" rows={3} required autoComplete="off" /></label>
+      <p>Generate an assertion with the current application key for the provider’s <code>/oauth2/client/rotate-keys</code> endpoint. It expires within 60 seconds. Rotation disables the client and revokes its credentials.</p>
+    </>}
+    {action==='resource'&&<p>Create the configured Nexus resource with its fixed scope and DPoP policy.</p>}
+    <AuditConfirmation label={`Confirm ${actionLabels[action].toLowerCase()}`} />
+    <div className="button-row consumer-actions">
+      <button type="submit" className="button" disabled={disabled}>{actionLabels[action]}</button>
+      <button type="button" className="button secondary" onClick={cancel}>Cancel</button>
+    </div>
+  </form>;
+}
+
+export function CredentialInvalidation({submit, disabled}: {submit: SubmitAction; disabled: boolean}) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form=event.currentTarget;
+    const data=new FormData(form);
+    const tokenId=String(data.get('tokenId')??'').trim();
+    submit(tokenId?'revoke_token':'invalidate',tokenId ? {environment:'development',tokenId}
+      : {environment:'development',kind:data.get('kind'),key:data.get('key')},form);
+  }
+  return <details><summary>Credential incident response</summary>
+    <form className="admin-form" onSubmit={handleSubmit}>
+      <label>Issued token identifier <input name="tokenId" autoComplete="off" /></label>
+      <p>To invalidate a credential generation, leave the token identifier empty and specify the target below.</p>
+      <label>Generation type <select name="kind">{['session','user','sender_key','signing_key'].map(kind=><option key={kind}>{kind}</option>)}</select></label>
+      <label>Generation target <input name="key" autoComplete="off" /></label>
+      <AuditConfirmation label="Confirm credential invalidation" />
+      <button type="submit" className="button secondary" disabled={disabled}>Apply invalidation</button>
+    </form>
+  </details>;
 }

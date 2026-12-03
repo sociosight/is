@@ -54,7 +54,8 @@ export interface IdentityDependencies {
   // REQUIRED extension: pinned provider cannot validate server nonces. Implement with
   // maintained protocol support; must verify the signed proof's nonce against shared,
   // bounded server-issued state scoped to this resource and sender key, or throw.
-  readonly nonce: { validate(input: { proof: string; keyThumbprint: string; resource: string; verifiedProof?: Awaited<ReturnType<typeof verifyDpopProof>> }): Promise<void | NonceReceipt> };
+  readonly resolveEnvironment?: (clientId: string) => Promise<string | null>;
+  readonly nonce: { validate(input: { environment?: string; proof: string; keyThumbprint: string; resource: string; verifiedProof?: Awaited<ReturnType<typeof verifyDpopProof>> }): Promise<void | NonceReceipt> };
   // REQUIRED extension: current client/session/user eligibility AND individual JWT
   // revocation/issuance record, exact human grant class, binding and subject mapping.
   // Must fail for unknown issuance, ambiguous mappings and missing policy state.
@@ -98,7 +99,6 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
   const issuer = https(policy.issuer).href;
   const audience = https(policy.audience).href;
   if (issuer !== policy.issuer || audience !== policy.audience || !nonempty(policy.environment)) throw new Error("Invalid Identity policy");
-  const environment = policy.environment;
   return {
     async validateAccessCredential(request: Request, requirements: CredentialRequirements): Promise<VerifiedHumanCredential> {
       if (!dependencies?.jwksFetch || !dependencies.replayStore?.reserve || !dependencies.nonce?.validate || !dependencies.readCurrentState) fail("identity_unavailable");
@@ -139,8 +139,14 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
         });
       } catch (error) { if (error instanceof CredentialError) throw error; fail("invalid_dpop_proof"); }
       // Native proof validation precedes maintained JOSE nonce extraction/validation.
+      let environment: string | null = policy.environment;
+      if (dependencies.resolveEnvironment) {
+        try { environment = await dependencies.resolveEnvironment(payload.client_id); }
+        catch { fail("identity_unavailable"); }
+        if (!environment) fail("invalid_token");
+      }
       let nonceReceipt;
-      try { nonceReceipt = await dependencies.nonce.validate({ proof, keyThumbprint: jkt, resource: audience, verifiedProof }); }
+      try { nonceReceipt = await dependencies.nonce.validate({ environment, proof, keyThumbprint: jkt, resource: audience, verifiedProof }); }
       catch (error) { if (error instanceof CredentialError) throw error; fail("identity_unavailable"); }
       const reference: CredentialReference = { issuer, subject: payload.sub, clientId: payload.client_id,
         tokenId: payload.jti, sessionId: payload.sid, audience, environment };

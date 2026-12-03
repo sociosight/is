@@ -14,9 +14,19 @@ const membership=(row:{role:string;membership_version:string})=>{
   if(!Number.isSafeInteger(Number(row.membership_version)))throw new ConsumerError(503,"dependency_unavailable");
   return {role:row.role,status:"active",version:Number(row.membership_version)};
 };
-export function createConsumerService(identity:ConsumerIdentity){
+export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:ReadonlySet<string>){
   return {async execute(request:Request,op:ConsumerOperation,input:ConsumerInput,requestId:string){
     const value=await identity.run(request,[scopeFor[op]],async(tx,human,at,deadline)=>{
+      const origin=request.headers.get('origin');
+      if(legacyOrigins && origin!==null){
+        const link=(await tx.query(`SELECT to_jsonb(l)->>'consumer_origin' AS origin
+          FROM nexus_application_oauth_clients l WHERE l.oauth_client_id=$1 AND l.application_id=$2
+            AND l.environment=$3 AND l.purpose='nexus_consumer'`,
+          [human.clientId,human.applicationId,human.environment])).rows[0];
+        if(!link || (link.origin===null ? !legacyOrigins.has(origin) : link.origin!==origin)){
+          throw new ConsumerError(403,'invalid_request');
+        }
+      }
       const {revision,consumerGrant:epoch}=await readPolicyState(tx);
       if(!revision) throw new ConsumerError(503,"dependency_unavailable");
       if(!epoch) throw new ConsumerError(503,"dependency_unavailable");

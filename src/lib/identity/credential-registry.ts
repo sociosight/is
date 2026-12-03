@@ -21,6 +21,7 @@ export type EpochKind = "client" | "session" | "user" | "sender_key" | "signing_
 export interface RegistryOptions {
   enabled: boolean;
   policy: CredentialPolicy;
+  registryEnvironments?: readonly string[];
   // Internal administration authority, rechecked inside the write transaction.
   // No HTTP/body principal is accepted by this module; no permissive default.
   validateIssuance?: (tx: PoolClient, issuance: Issuance, grant: GrantEvidence) => Promise<void>;
@@ -41,7 +42,7 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
   if (!["development", "staging", "production"].includes(policy.environment)) throw new Error("Invalid Identity environment");
   function enabled() { if (!options.enabled) throw new LifecycleError("identity_unavailable"); }
   function samePolicy(r: CredentialReference) {
-    if (r.issuer !== policy.issuer || r.audience !== policy.audience || r.environment !== policy.environment) throw new LifecycleError("invalid_token");
+    if (r.issuer !== policy.issuer || r.audience !== policy.audience || !(options.registryEnvironments ?? [policy.environment]).includes(r.environment)) throw new LifecycleError("invalid_token");
   }
   async function transaction<T>(fn: (tx: PoolClient) => Promise<T>): Promise<T> {
     enabled();
@@ -111,8 +112,9 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
         JOIN "session" s ON s.id=$5 AND s."userId"=$6 AND s."expiresAt">clock_timestamp()
         JOIN "user" u ON u.id=s."userId" AND u."emailVerified"
         JOIN nexus_applications a ON a.id=b.application_id AND a.status='active'
-        WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=$4 AND b.enabled`,
-        [r.issuer,r.clientId,r.audience,r.environment,r.sessionId,grant.userId]);
+        WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=$4 AND b.enabled
+        AND (b.environment=$7 OR to_jsonb(link)->>'consumer_origin' IS NOT NULL)`,
+        [r.issuer,r.clientId,r.audience,r.environment,r.sessionId,grant.userId,policy.environment]);
       if (live.rowCount !== 1 || i.scopes.some(s => !live.rows[0].scopes.includes(s))) throw new LifecycleError("invalid_token");
       await options.validateIssuance?.(tx,i,grant);
       const evidence = randomUUID();
@@ -144,7 +146,7 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
     if (nonce) {
       const valid=await tx.query(`SELECT digest FROM identity_dpop_nonces WHERE digest=$1 AND issuer=$2 AND audience=$3
         AND environment=$4 AND sender_key=$5 AND expires_at>clock_timestamp()`,
-        [nonce.nonceDigest,policy.issuer,policy.audience,policy.environment,nonce.senderKey]);
+        [nonce.nonceDigest,policy.issuer,policy.audience,reference.environment,nonce.senderKey]);
       if (valid.rowCount!==1) return null;
     }
     const result = await tx.query(`SELECT i.*,m.user_id,m.subject,m.namespace,b.application_id FROM identity_access_issuances i
@@ -159,13 +161,14 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
       JOIN nexus_applications a ON a.id=b.application_id AND a.status='active'
       WHERE i.issuer=$1 AND i.token_id=$2 AND i.audience=$3 AND i.environment=$4 AND i.client_id=$5
         AND i.session_id=$6 AND m.subject=$7 AND i.token_digest=$8 AND i.revoked_at IS NULL AND b.enabled
+        AND (i.environment=$9 OR to_jsonb(link)->>'consumer_origin' IS NOT NULL)
         AND i.expires_at>clock_timestamp() AND i.issued_at<=clock_timestamp() AND i.scopes <@ b.scopes
         AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(i.generations) g
           LEFT JOIN identity_credential_epochs e ON e.issuer=i.issuer AND e.kind=g.key AND e.subject_key=CASE g.key
             WHEN 'client' THEN i.client_id WHEN 'session' THEN i.session_id WHEN 'user' THEN m.user_id
             WHEN 'sender_key' THEN i.sender_key WHEN 'signing_key' THEN i.signing_key END
           WHERE e.generation IS NULL OR NOT e.enabled OR e.generation::text<>g.value)`,
-      [reference.issuer,reference.tokenId,reference.audience,reference.environment,reference.clientId,reference.sessionId,reference.subject,tokenDigest]);
+      [reference.issuer,reference.tokenId,reference.audience,reference.environment,reference.clientId,reference.sessionId,reference.subject,tokenDigest,policy.environment]);
     if (result.rowCount !== 1) return null;
     const row = result.rows[0];
     return { active:true, revoked:false,clientActive:true,userActive:true,sessionActive:true,

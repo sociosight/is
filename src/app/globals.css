@@ -78,3 +78,12 @@ code { font-size:12px; color:#b8d8ff; }
 .consumer-inventory { width:100%; min-width:34rem; border-collapse:collapse; font-size:13px; }
 .consumer-inventory caption { padding:8px; text-align:left; font-weight:650; }
 .consumer-inventory th,.consumer-inventory td { padding:8px; border-bottom:1px solid #364056; text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+.consumer-actions { flex-wrap:wrap; }
+.consumer-check { display:flex; align-items:center; gap:8px; padding:4px 0; }
+.admin-panel .consumer-check input { width:auto; margin:0; }
+.consumer-client { padding:12px 0; border-bottom:1px solid #364056; }
+.consumer-client summary,.identity-box > details > summary { cursor:pointer; padding:6px 0; }
+.consumer-fields { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 16px; font-size:14px; }
+.consumer-fields dt { font-weight:650; }
+.consumer-fields dd { margin:0; overflow-wrap:anywhere; }
+.consumer-jwks { white-space:pre-wrap; overflow-wrap:anywhere; }

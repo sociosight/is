@@ -4,16 +4,16 @@ import { oauthProvider, DEFAULT_OAUTH_SCOPES } from "@better-auth/oauth-provider
 import { pool } from "@/lib/database";
 import { isEmailPermitted } from "@/lib/admission";
 
-import { consumerPolicy } from "./identity/consumer-policy.ts";
+import { consumerPolicy, consumerRegistryEnvironments } from "./identity/consumer-policy.ts";
 import { createConsumerIdentityIntegration } from "./identity/consumer-integration.ts";
 import type { IdentityDependencies } from "./identity/access-credentials.ts";
 import type { DpopReplayReservations } from "better-auth/oauth2";
-import { authorizeCredentialAdministration, inResourceAdministration } from "./identity/administration.ts";
+import { authorizeCredentialAdministration, consumerClientReference, inResourceAdministration } from "./identity/administration.ts";
 let readConsumerJwks:IdentityDependencies["jwksFetch"]=async()=>{throw new Error("Identity initializing");};
 let readReservations:()=>Promise<DpopReplayReservations>=async()=>{throw new Error("Identity initializing");};
 const configuredConsumerPolicy=process.env.IDENTITY_NEXUS_CREDENTIALS_ENABLED==="true"?consumerPolicy():null;
 export const consumerIdentityIntegration=configuredConsumerPolicy?createConsumerIdentityIntegration(pool,{
-  enabled:true,policy:configuredConsumerPolicy,jwksFetch:()=>readConsumerJwks(),reservations:()=>readReservations(),
+  enabled:true,policy:configuredConsumerPolicy,registryEnvironments:consumerRegistryEnvironments(configuredConsumerPolicy.environment),jwksFetch:()=>readConsumerJwks(),reservations:()=>readReservations(),
   // No public Identity administration surface is introduced by enabling reads.
   authorize:authorizeCredentialAdministration,
 }):undefined;
@@ -63,6 +63,7 @@ export const auth = betterAuth({
       ...(consumerIdentityIntegration?{extensions:[consumerIdentityIntegration.extension],
         scopes:[...DEFAULT_OAUTH_SCOPES,"nexus:tenants:read","nexus:membership:self","nexus:entitlements:read","nexus:access:evaluate"],
         enforcePerClientResources:true,storeTokens:"hashed" as const}:{}),
+      clientReference: ({user}) => user && consumerClientReference(user.id),
       assertionMaxLifetime: 60,
       allowClientKeyRotation: !!consumerIdentityIntegration,
       resourcePrivileges: async ({ user,action,resourceId }) => !!user?.id && inResourceAdministration(user.id,action,resourceId) &&

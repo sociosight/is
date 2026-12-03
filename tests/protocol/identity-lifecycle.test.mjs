@@ -401,4 +401,11 @@ test('Identity lifecycle: pinned provider, additive migration and shared Postgre
     });
   }
 
+  if(process.env.IS_IDENTITY_ADMIN_TESTS==='1'){
+    if(process.env.IS_CONSUMER_RUNTIME_TESTS!=='1')await pool.query(await readFile('db/migrations/0014_ig_consumer_administration_environments.sql','utf8'));
+    await pool.query(await readFile('db/migrations/0015_generic_consumer_administration.sql','utf8'));
+    const {runGenericConsumerAdministrationTests}=await import('./generic-consumer-administration.mjs');
+    await runGenericConsumerAdministrationTests(t,{pool,user,policy,proof,jkt,legacyClient});
+  }
+
 });

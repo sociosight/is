@@ -97,7 +97,7 @@ export async function runAdministrationTests(t,f){
   await assert.rejects(pool.query(`INSERT INTO nexus_application_oauth_clients(application_id,environment,oauth_client_id,redirect_uris,created_by,purpose) VALUES($1,'development','synthetic-service','[]',$2,'service')`,[appId,user.id]),e=>e.code==='23514');
  });
  await t.test('operator-only inventory separates purposes, redacts credentials and reports quarantined orphans',async()=>{
-  const read=()=>readConsumerAdministration(pool,policy);
+  const read=()=>readConsumerAdministration(pool,policy,user.id);
   const handler=createAdministrationReadHandler({operator:async headers=>{
    const s=await auth.api.getSession({headers});return s&&(await pool.query('SELECT 1 FROM nexus_operators WHERE user_id=$1',[s.user.id])).rowCount===1;
   },read});
@@ -110,8 +110,9 @@ export async function runAdministrationTests(t,f){
   assert.equal((await handler(new Request(origin+'/inventory',{headers:ordinaryLogin.headers}))).status,403);
   await assert.rejects(admin.execute(input('resource'),{userId:ordinary.id,sessionId:(await auth.api.getSession({headers:ordinaryLogin.headers})).session.id}),e=>e.code==='forbidden');
   const response=await handler(new Request(origin+'/inventory',{headers:login.headers}));assert.equal(response.status,200);const inventory=await response.json();
-  assert(inventory.schemaReady&&inventory.resourceReady);assert(inventory.clients.some(c=>c.oauth_client_id===client));assert(!inventory.clients.some(c=>c.oauth_client_id===oidc.client_id));
-  assert(inventory.orphans.length>0);assert(inventory.orphans.every(c=>c.disabled===true));
+  assert(inventory.purposeReady&&inventory.resourceReady);assert(inventory.clients.some(c=>c.client_id===client));assert(!inventory.clients.some(c=>c.client_id===oidc.client_id));
+  const orphans=inventory.reconciliations.filter(row=>row.orphan_client_id);
+  assert(orphans.length>0);assert(orphans.every(row=>row.orphan_disabled===true));
   assert(!JSON.stringify(inventory).includes(oidc.client_secret));assert(!JSON.stringify(inventory).includes('clientSecret'));
  });
  await t.test('inventory works across environments and browser parameters cannot choose a write target', async () => {

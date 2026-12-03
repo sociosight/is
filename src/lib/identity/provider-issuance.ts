@@ -9,7 +9,7 @@ import type { IdentityDependencies } from "./access-credentials.ts";
 type Options = {
   enabled: boolean;
   jwksFetch: IdentityDependencies["jwksFetch"];
-  validateGrant?: (input: OAuthClaimExtensionInput) => Promise<void>;
+  validateGrant?: (input: OAuthClaimExtensionInput) => Promise<void | string>;
   // Authenticated authoritative provider introspection of this exact issued token.
   // Needed only for pairwise presentations; no client-supplied user/subject hints.
   introspectPairwise?: (token: string, clientId: string) => Promise<Record<string, unknown>>;
@@ -17,7 +17,7 @@ type Options = {
 /** Install only in explicitly isolated/provider configuration after review.
  * Exported factory has no app imports, seeding or default production instance. */
 export function createProviderIssuanceIntegration(registry: CredentialRegistry, options: Options) {
-  const evidence = new WeakMap<object, { grant: GrantEvidence; pairwise: boolean }>();
+  const evidence = new WeakMap<object, { grant: GrantEvidence; pairwise: boolean; environment: string }>();
   const p = registry.policy;
   const capture = async (input: OAuthClaimExtensionInput) => {
     if (!options.enabled || !input.resources?.includes(p.audience)) return {};
@@ -25,10 +25,10 @@ export function createProviderIssuanceIntegration(registry: CredentialRegistry, 
       input.resources.length!==1 || input.scopes.some(s=>["openid","profile","email","offline_access"].includes(s))) {
       throw new APIError("BAD_REQUEST",{error:"invalid_scope",error_description:"Unsupported Identity resource grant"});
     }
-    await options.validateGrant?.(input);
+    const environment = await options.validateGrant?.(input) ?? p.environment;
     evidence.set(input.ctx.context,{grant:{userId:input.user.id,clientId:input.client.clientId,
       sessionId:input.sessionId,scopes:[...input.scopes],grantId:input.referenceId,
-      authorizationCodeDigest: typeof input.ctx.body?.code === "string" ? digest(input.ctx.body.code) : undefined},pairwise:input.client.subjectType==="pairwise"});
+      authorizationCodeDigest: typeof input.ctx.body?.code === "string" ? digest(input.ctx.body.code) : undefined},pairwise:input.client.subjectType==="pairwise",environment});
     return {};
   };
   const extension: OAuthProviderExtension = { claims: { accessToken: capture } };
@@ -69,7 +69,7 @@ export function createProviderIssuanceIntegration(registry: CredentialRegistry, 
           getDpopJktFromPayload(introspected)!==jkt) throw new Error("invalid pairwise mapping");
         captured.grant.pairwiseSubject = introspected.sub;
       }
-      await registry.registerIssuance({reference:{issuer:p.issuer,audience:p.audience,environment:p.environment,
+      await registry.registerIssuance({reference:{issuer:p.issuer,audience:p.audience,environment:captured.environment,
         subject:claims.sub,tokenId:claims.jti,sessionId:claims.sid,clientId:claims.client_id},
         tokenDigest:digest(token),senderKey:jkt,signingKey:header.kid,scopes:claims.scope.split(" "),
         issuedAt:claims.iat!,expiresAt:claims.exp!},captured.grant);

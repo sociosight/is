@@ -45,7 +45,7 @@ test('consumer inventory requires operator authority, independent of tenant/admi
  assert.deepEqual(await (await broken(request)).json(),{error:'administration_unavailable'});
 });
 
-test('staging and production cannot mutate even when both gates are enabled', async () => {
+test('legacy Development mutations deny staging and production', async () => {
  for (const environment of ['staging', 'production']) {
   const f = fixture({integration:()=>({registry:{policy:{audience:'https://is.test/api/nexus/v1', environment}}})});
   for (const requested of ['development', environment]) {
@@ -63,7 +63,7 @@ test('Vercel deployment metadata denies writes when a hosted deployment is confi
 });
 
 
-test('production Consumer policy requires the exact canonical HTTPS audience and never allows credential administration', t => {
+test('production Consumer policy requires the exact canonical HTTPS audience and denies legacy Development administration', t => {
  const origin = 'https://is-production.example.test';
  t.mock.property(process, 'env', {
   ...process.env,

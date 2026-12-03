@@ -18,10 +18,20 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
   introspectPairwise?:(token:string,clientId:string)=>Promise<Record<string,unknown>>;
 }) {
   const p=options.policy;
+  const environments=options.registryEnvironments ?? [p.environment];
+  const resolveEnvironment=async (tx:PoolClient,clientId:string) => {
+    const result=await tx.query(`SELECT b.environment FROM identity_credential_bindings b
+      JOIN nexus_application_oauth_clients l ON l.oauth_client_id=b.client_id
+        AND l.application_id=b.application_id AND l.environment=b.environment AND l.purpose='nexus_consumer'
+      WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=ANY($4::text[])
+        AND (b.environment=$5 OR to_jsonb(l)->>'consumer_origin' IS NOT NULL)`,
+      [p.issuer,clientId,p.audience,environments,p.environment]);
+    return result.rowCount===1 ? result.rows[0].environment as string : null;
+  };
   // Positive eligibility is independent of consumer HTTP gates. Missing binding,
   // wrong environment, disabled app/resource/client or denied epochs fail closed.
   const eligible=async(tx:PoolClient,clientId:unknown,sessionId:string,userId:string,scopes:readonly string[])=>{
-    const result=await tx.query(`SELECT b.scopes FROM identity_credential_bindings b
+    const result=await tx.query(`SELECT b.scopes,b.environment FROM identity_credential_bindings b
       JOIN "oauthClient" c ON c."clientId"=b.client_id AND c.disabled=false AND c."tokenEndpointAuthMethod"='private_key_jwt'
       JOIN "oauthResource" r ON r.identifier=b.audience AND r.disabled=false
       JOIN "oauthClientResource" cr ON cr."clientId"=b.client_id AND cr."resourceId"=b.audience
@@ -29,14 +39,16 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
       JOIN nexus_applications a ON a.id=b.application_id AND a.status='active'
       JOIN "session" s ON s.id=$5 AND s."userId"=$6 AND s."expiresAt">clock_timestamp()
       JOIN "user" u ON u.id=s."userId" AND u."emailVerified"
-      WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=$4 AND b.enabled
+      WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=ANY($4::text[]) AND b.enabled
+      AND (b.environment=$7 OR to_jsonb(l)->>'consumer_origin' IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM identity_credential_epochs e WHERE e.issuer=b.issuer AND NOT e.enabled
         AND ((e.kind='client' AND e.subject_key=b.client_id) OR (e.kind='session' AND e.subject_key=s.id) OR (e.kind='user' AND e.subject_key=u.id)))`,
-      [p.issuer,clientId,p.audience,p.environment,sessionId,userId]);
+      [p.issuer,clientId,p.audience,environments,sessionId,userId,p.environment]);
     if(result.rowCount!==1 || !scopes.length || scopes.some(scope=>!result.rows[0].scopes.includes(scope)))throw new LifecycleError("invalid_token");
+    return result.rows[0].environment as string;
   };
   const validateIssuance=async(tx:PoolClient,i:Issuance,g:GrantEvidence)=>{
-    await eligible(tx,g.clientId,g.sessionId,g.userId,i.scopes);
+    if (await eligible(tx,g.clientId,g.sessionId,g.userId,i.scopes) !== i.reference.environment) throw new LifecycleError("invalid_token");
     const client=(await tx.query('SELECT "tokenEndpointAuthMethod" FROM "oauthClient" WHERE "clientId"=$1',[g.clientId])).rows[0];
     if(client?.tokenEndpointAuthMethod!=="private_key_jwt") throw new LifecycleError("invalid_token");
     if (!g.authorizationCodeDigest) throw new LifecycleError("invalid_token");
@@ -57,7 +69,7 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
   const issuance=createProviderIssuanceIntegration(registry,{enabled:options.enabled,jwksFetch:options.jwksFetch,introspectPairwise:options.introspectPairwise,
     validateGrant:input=>registry.transaction(async tx=>{
       await tx.query("SELECT issuer FROM identity_credential_authorities WHERE issuer=$1 FOR SHARE",[p.issuer]);
-      await eligible(tx,input.client.clientId,input.sessionId!,input.user!.id,input.scopes);
+      return eligible(tx,input.client.clientId,input.sessionId!,input.user!.id,input.scopes);
     }).catch(()=>{throw new APIError("FORBIDDEN",{error:"access_denied"});})});
   const authorizing=new WeakMap<object,Record<string,string>>();
   const pendingKey=(q:Record<string,unknown>,sid:string)=>digest(JSON.stringify(["consent",q.client_id,q.state,q.code_challenge,q.redirect_uri,sid]));
@@ -162,7 +174,9 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
   const boundary:ConsumerIdentity={async run(request,scopes,work){
     let receipt:NonceReceipt|undefined,tokenDigest="";
     const adapter=createIdentityCredentialAdapter(p,{jwksFetch:options.jwksFetch,
-      replayStore:createDpopReplayStore(await options.reservations()),nonce:createDpopNonceService(registry),
+      replayStore:createDpopReplayStore(await options.reservations()),
+      ...(environments.length>1 ? {resolveEnvironment:(clientId:string)=>registry.transaction(tx=>resolveEnvironment(tx,clientId))} : {}),
+      nonce:{validate: input=>createDpopNonceService(registry,input.environment).validate(input)},
       readCurrentState:async(r,d,n)=>{tokenDigest=d;receipt=n;return registry.transaction(tx=>profileState(tx,r,d,n));}});
     const human=await adapter.validateAccessCredential(request,{scopes});
     let snapshotAt=0,expiry=0;

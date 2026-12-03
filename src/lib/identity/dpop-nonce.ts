@@ -17,7 +17,7 @@ export function nonceChallenge(error: unknown): Response | null {
   } });
 }
 /** Resource-server nonces only. No token endpoint behavior or HTTP endpoint added. */
-export function createDpopNonceService(registry: CredentialRegistry) {
+export function createDpopNonceService(registry: CredentialRegistry, environment = registry.policy.environment) {
   const p = registry.policy;
   async function issue(senderKey: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(senderKey)) throw new CredentialError("invalid_dpop_proof");
@@ -33,7 +33,7 @@ export function createDpopNonceService(registry: CredentialRegistry) {
         const nonce = randomBytes(32).toString("base64url");
         await tx.query(`INSERT INTO identity_dpop_nonces(digest,issuer,audience,environment,sender_key,issued_at,expires_at)
           SELECT $1,$2,$3,$4,$5,t,t+interval '60 seconds' FROM (SELECT clock_timestamp() t) clock`,
-          [digest(nonce),p.issuer,p.audience,p.environment,senderKey]);
+          [digest(nonce),p.issuer,p.audience,environment,senderKey]);
         return nonce;
       });
     } catch (error) { if (error instanceof CredentialError) throw error; throw new CredentialError("identity_unavailable"); }
@@ -54,7 +54,7 @@ export function createDpopNonceService(registry: CredentialRegistry) {
         expiresAt = await registry.transaction(async tx=> { const result=await tx.query(`SELECT expires_at FROM identity_dpop_nonces
           WHERE digest=$1 AND issuer=$2 AND audience=$3 AND environment=$4 AND sender_key=$5
             AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()`,
-          [digest(nonce as string),p.issuer,p.audience,p.environment,keyThumbprint]);
+          [digest(nonce as string),p.issuer,p.audience,environment,keyThumbprint]);
           return result.rowCount===1 ? result.rows[0].expires_at.getTime() as number : undefined; });
       } catch { throw new CredentialError("identity_unavailable"); }
     }
