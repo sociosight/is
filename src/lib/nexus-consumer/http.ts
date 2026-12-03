@@ -1,4 +1,5 @@
-import { canonicalConsumerRequest } from "./public-request.ts";
+import { canonicalConsumerRequest, ConsumerTransportError } from "./public-request.ts";
+import type { ConsumerTransportDiagnostic } from "./public-request.ts";
 import { randomUUID } from "node:crypto";
 import { databaseFailure } from "../database-diagnostics.ts";
 import { CredentialError } from "../identity/access-credentials.ts";
@@ -9,7 +10,7 @@ import type { ConsumerOperation, ConsumerInput, createConsumerService } from "./
 export interface ConsumerDiagnostic {
   event:'nexus_consumer_authorization'; endpoint:ConsumerOperation; requestId:string;
   status:number; durationMs:number; outcome:'allowed'|'denied'|'error'|'read';
-  reason?:string; decisionId?:string; databaseCode?:string;
+  reason?:string; decisionId?:string; databaseCode?:string; transport?:ConsumerTransportDiagnostic;
 }
 export interface HandlerDependencies {
   now?:()=>number;
@@ -22,7 +23,7 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
   return async(request:Request,params:Record<string,string>={})=>{
     const requestId=randomUUID();
     const started=performance.now();
-    let reason:string|undefined,databaseCode:string|undefined;
+    let reason:string|undefined,databaseCode:string|undefined,transport:ConsumerTransportDiagnostic|undefined;
     const observeDenial=deps.observe?(value:string)=>{reason=value;}:undefined;
     const respond=(body:unknown,status=200,extra:HeadersInit={})=>{
       if(deps.observe){
@@ -30,7 +31,7 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
         const outcome=status>=500?'error':status>=400||decision.allowed===false?'denied':decision.allowed===true?'allowed':'read';
         const diagnostic:ConsumerDiagnostic={event:'nexus_consumer_authorization',endpoint:op,requestId,status,
           durationMs:Math.round(performance.now()-started),outcome,...(reason?{reason}:{}),
-          ...(decision.decisionId&&uuid(decision.decisionId)?{decisionId:decision.decisionId}:{}),...(databaseCode?{databaseCode}:{})};
+          ...(decision.decisionId&&uuid(decision.decisionId)?{decisionId:decision.decisionId}:{}),...(databaseCode?{databaseCode}:{}),...(transport?{transport}:{})};
         try { deps.observe(diagnostic); } catch { /* Telemetry cannot change the response. */ }
       }
       return Response.json(body,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Request-ID":requestId,...extra}});
@@ -74,6 +75,7 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
       return respond(value);
     }catch(e){
       const challenge=nonceChallenge(e);if(challenge){reason="dpop_nonce_required";const body=await challenge.json();return respond({...body,requestId},401,Object.fromEntries(challenge.headers));}
+      if(e instanceof ConsumerTransportError)transport=e.transport;
       if(e instanceof ConsumerError)return error(e.status,e.code,e.status===429?{"Retry-After":"60"}:{},e.diagnostic??e.code);
       if(e instanceof LifecycleError && e.code==="invalid_token")return error(401,"invalid_token",{"WWW-Authenticate":'DPoP error="invalid_token", algs="ES256"'});
       const database=databaseFailure(e);

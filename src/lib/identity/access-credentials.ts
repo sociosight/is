@@ -4,9 +4,28 @@ import type { DpopReplayStore } from "better-auth/oauth2";
 
 type JwksFetch = Extract<NonNullable<Parameters<typeof verifyJwsAccessToken>[1]["jwksFetch"]>, (...args: never[]) => unknown>;
 export type CredentialErrorCode = "invalid_token" | "invalid_dpop_proof" | "insufficient_scope" | "identity_unavailable" | "use_dpop_nonce";
+type ProofDiagnostic = "dpop_request_url" | "dpop_proof_missing" | "dpop_proof_oversized" | "dpop_signature" |
+  "dpop_method" | "dpop_uri" | "dpop_sender_key" | "dpop_token_hash" | "dpop_timestamp" | "dpop_replay" |
+  "dpop_proof_invalid";
+
+// Better Auth 1.7.10 uses one public error code for these outcomes. Map only
+// the pinned verifier's fixed messages to internal codes, never log its error.
+const proofFailureReasons=new Map<string,ProofDiagnostic>([
+  ["signature verification failed","dpop_signature"],
+  ["DPoP proof signature is invalid","dpop_signature"],
+  ["DPoP proof htm does not match the request method","dpop_method"],
+  ["DPoP proof htu does not match the request URL","dpop_uri"],
+  ["DPoP proof htu must not contain a fragment","dpop_uri"],
+  ["DPoP proof key does not match the bound token","dpop_sender_key"],
+  ["DPoP proof must include an ath claim","dpop_token_hash"],
+  ["DPoP proof ath does not match the access token","dpop_token_hash"],
+  ["DPoP proof iat is outside the accepted window","dpop_timestamp"],
+  ["DPoP proof jti has already been used","dpop_replay"],
+]);
+
 export class CredentialError extends Error {
   readonly code: CredentialErrorCode;
-  readonly diagnostic?: 'consumer_environment_mismatch' | 'inactive_application';
+  readonly diagnostic?: 'consumer_environment_mismatch' | 'inactive_application' | ProofDiagnostic;
   constructor(code: CredentialErrorCode, options?:{cause?:unknown;diagnostic?:CredentialError['diagnostic']}) {
     super(code,{cause:options?.cause}); this.code=code; this.diagnostic=options?.diagnostic;
   }
@@ -106,12 +125,14 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
     async validateAccessCredential(request: Request, requirements: CredentialRequirements): Promise<VerifiedHumanCredential> {
       if (!dependencies?.jwksFetch || !dependencies.replayStore?.reserve || !dependencies.nonce?.validate || !dependencies.readCurrentState) fail("identity_unavailable");
       const url = new URL(request.url);
-      if (url.protocol !== "https:" || url.origin !== new URL(audience).origin || url.username || url.password || url.hash) fail("invalid_dpop_proof");
+      if (url.protocol !== "https:" || url.origin !== new URL(audience).origin || url.username || url.password || url.hash)
+        throw new CredentialError("invalid_dpop_proof",{diagnostic:"dpop_request_url"});
       const authorization = request.headers.get("authorization");
       const match = authorization?.match(/^DPoP ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i);
       const proof = request.headers.get("dpop");
       if (!match || match[1].length > 16384) fail("invalid_token");
-      if (!proof || proof.length > 16384) fail("invalid_dpop_proof");
+      if (!proof || proof.length > 16384)
+        throw new CredentialError("invalid_dpop_proof",{diagnostic:proof?"dpop_proof_oversized":"dpop_proof_missing"});
       const token = match[1];
       // Resolve keys solely through the pinned trusted dependency; never token jku/iss.
       let jwks: Awaited<ReturnType<JwksFetch>>;
@@ -140,7 +161,12 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
             try { return await dependencies.replayStore.reserve(reservation); } catch(cause) { throw new CredentialError("identity_unavailable",{cause}); }
           } },
         });
-      } catch (error) { if (error instanceof CredentialError) throw error; fail("invalid_dpop_proof"); }
+      } catch (error) {
+        if (error instanceof CredentialError) throw error;
+        const diagnostic=error instanceof Error&&"code" in error&&error.code==="invalid_dpop_proof"
+          ? proofFailureReasons.get(error.message) : undefined;
+        throw new CredentialError("invalid_dpop_proof",{diagnostic:diagnostic??"dpop_proof_invalid"});
+      }
       // Native proof validation precedes maintained JOSE nonce extraction/validation.
       let environment: string | null = policy.environment;
       if (dependencies.resolveEnvironment) {

@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {canonicalConsumerRequest} from '../src/lib/nexus-consumer/public-request.ts';
 import {createConsumerHandler} from '../src/lib/nexus-consumer/http.ts';
 import {CredentialError} from '../src/lib/identity/access-credentials.ts';
 
@@ -48,4 +49,68 @@ test('bind alias is opt-in, cookies denied and POST still requires approved Orig
     const res=await createConsumerHandler(f.deps,'decision')(new Request(bind+'/api/nexus/v1/access-decisions',{method:'POST',headers,body:'{}'}));
     assert.equal(res.status,403);assert.equal(f.calls.length,0);
   }
+});
+
+test('Vercel-style representations identify the exact transport check without logging host values',async()=>{
+  const canonical='https://public.example.test';
+  const target='/api/nexus/v1/me/tenants';
+  const headers={host:'public.example.test','x-forwarded-host':'public.example.test','x-forwarded-proto':'https','x-forwarded-port':'443'};
+  const cases=[
+    {origin:'http://localhost:3000',reason:'transport_url_scheme',scheme:'http',authority:'unrecognized'},
+    {origin:'https://localhost:3000',reason:'transport_url_authority',scheme:'https',authority:'unrecognized'},
+    {origin:canonical,override:{'x-forwarded-port':'3000'},reason:'transport_forwarded_port',field:'forwardedPort'},
+    {origin:canonical,override:{host:'alias.example.test'},reason:'transport_host',field:'host'},
+    {origin:canonical,override:{'x-forwarded-host':'public.example.test, alias.example.test'},reason:'transport_forwarded_host',field:'forwardedHost'},
+    {origin:canonical,override:{'x-forwarded-proto':'https,http'},reason:'transport_forwarded_proto',field:'forwardedProto'},
+    {origin:canonical,override:{forwarded:'proto=https;host=alias.example.test'},reason:'transport_forwarded'},
+    {origin:canonical,path:target+'#opaque',reason:'transport_url_fragment'},
+  ];
+  for(const item of cases){
+    const f=fixture(),events=[];
+    const handle=createConsumerHandler({...f.deps,publicOrigin:canonical,transportOrigin:undefined,observe:event=>events.push(event)},'tenants');
+    const res=await handle(new Request(item.origin+(item.path??target),{headers:{...headers,...item.override}}));
+    const body=await res.json();
+    assert.equal(res.status,401);
+    assert.deepEqual(body,{error:'invalid_dpop_proof',requestId:events[0].requestId});
+    assert.equal(res.headers.has('www-authenticate'),false);
+    assert.equal(events[0].reason,item.reason);
+    assert.equal(events[0].transport.scheme,item.scheme??'https');
+    assert.equal(events[0].transport.authority,item.authority??'public');
+    if(item.field)assert.equal(events[0].transport[item.field],'different');
+    assert.doesNotMatch(JSON.stringify(events),/example\.test|localhost|opaque|3000/);
+    assert.equal(f.calls.length,0);
+  }
+
+  const f=fixture(),events=[];
+  const handle=createConsumerHandler({...f.deps,publicOrigin:canonical,transportOrigin:undefined,observe:event=>events.push(event)},'tenants');
+  const res=await handle(new Request(canonical+target,{headers}));
+  assert.equal((await res.json()).error,'invalid_token');
+  assert.equal(f.calls[0].url,canonical+target);
+  assert.equal(events[0].transport,undefined);
+});
+
+test('invalid configured origins emit distinct dependency diagnostics',async()=>{
+  for(const [publicOrigin,transportOrigin,reason] of [
+    ['http://public.example.test',undefined,'transport_public_configuration'],
+    ['https://public.example.test','https://localhost:3000/path','transport_listener_configuration'],
+  ]){
+    const f=fixture(),events=[];
+    const handle=createConsumerHandler({...f.deps,publicOrigin,transportOrigin,observe:event=>events.push(event)},'tenants');
+    const res=await handle(new Request('https://public.example.test/api/nexus/v1/me/tenants',{headers:{host:'public.example.test'}}));
+    assert.equal(res.status,503);
+    assert.equal((await res.json()).error,'dependency_unavailable');
+    assert.equal(events[0].reason,reason);
+    assert.equal(f.calls.length,0);
+  }
+});
+
+
+test('an adapter-supplied URL containing userinfo is rejected before credentials',()=>{
+  const input=new Request('https://public.example.test/api/nexus/v1/me/tenants',{headers:{host:'public.example.test'}});
+  // Native Request construction rejects userinfo. Exercise the additional guard
+  // with a synthetic transport adapter representation.
+  Object.defineProperty(input,'url',{value:'https://opaque:opaque@public.example.test/api/nexus/v1/me/tenants'});
+  assert.throws(()=>canonicalConsumerRequest(input,'https://public.example.test'),error=>
+    error.code==='invalid_dpop_proof'&&error.diagnostic==='transport_url_userinfo'&&
+      !JSON.stringify(error.transport).includes('opaque'));
 });

@@ -1,3 +1,5 @@
+import { createConsumerHandler } from '../src/lib/nexus-consumer/http.ts';
+import { DpopNonceRequired } from '../src/lib/identity/dpop-nonce.ts';
 import { canonicalConsumerRequest } from '../src/lib/nexus-consumer/public-request.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -141,4 +143,78 @@ test('a verified client registry classification binds the resource nonce and iss
   const result=await adapter.validateAccessCredential(presented,requirements);
   assert.equal(result.environment,'staging');
   await rejects(adapter,await request(await token({client_id:'unregistered',environment:'staging'})));
+});
+
+test('pinned proof verifier reports method, URI, timestamp, hash, sender, signature and replay separately',async()=>{
+  const access=await token();
+  const rejected=async(adapter,req,diagnostic)=>assert.rejects(adapter.validateAccessCredential(req,requirements),error=>
+    error instanceof CredentialError&&error.code==='invalid_dpop_proof'&&error.diagnostic===diagnostic);
+  for(const [claims,diagnostic] of [
+    [{htm:'POST'},'dpop_method'],
+    [{htu:url+'/elsewhere'},'dpop_uri'],
+    [{htu:url.replace('https:','http:')},'dpop_uri'],
+    [{iat:1},'dpop_timestamp'],
+    [{ath:'wrong'},'dpop_token_hash'],
+  ]) await rejected(fixture(),await request(access,claims),diagnostic);
+  await rejected(fixture(),await request(await token({cnf:{jkt:'another-key'}})),'dpop_sender_key');
+  const signature=await request(access);
+  const segments=signature.headers.get('dpop').split('.');
+  segments[2]=(segments[2].startsWith('A')?'B':'A')+segments[2].slice(1);
+  signature.headers.set('dpop',segments.join('.'));
+  await rejected(fixture(),signature,'dpop_signature');
+  const adapter=fixture(),beforeReplay=await request(access);
+  await adapter.validateAccessCredential(beforeReplay,requirements);
+  await rejected(adapter,beforeReplay,'dpop_replay');
+});
+
+test('the canonical public request reaches the nonce challenge and a fresh proof reaches membership evaluation',async()=>{
+  const tenantId=randomUUID();
+  const membershipUrl=`${audience}/tenants/${tenantId}/membership`;
+  const origin=new URL(audience).origin,host=new URL(audience).host;
+  const membershipScope='nexus:membership:self';
+  const access=await token({scope:membershipScope});
+  const events=[];
+  let reads=0;
+  const adapter=fixture({dependencies:{nonce:{validate:async({verifiedProof})=>{
+    assert.ok(verifiedProof);
+  }}}});
+  const nonce='synthetic-issued-nonce';
+  const withNonce=fixture({dependencies:{nonce:{validate:async ({proof,verifiedProof})=>{
+    assert.ok(verifiedProof);
+    if(decodeJwt(proof).nonce!==nonce)throw new DpopNonceRequired(nonce);
+  }}}});
+  const handle=createConsumerHandler({enabled:()=>true,ready:()=>true,publicOrigin:origin,observe:event=>events.push(event),
+    trustedMutationOrigin:async()=>true,service:{execute:async req=>{
+      await withNonce.validateAccessCredential(req,{scopes:[membershipScope]});
+      reads++;
+      return {membership:{status:'active'}};
+    }}},'membership');
+  async function send(claims){
+    const signed=await request(access,{htu:membershipUrl,...claims});
+    const headers=new Headers(signed.headers);
+    headers.set('host',host);
+    headers.set('x-forwarded-host',host);
+    headers.set('x-forwarded-proto','https');
+    return handle(new Request(membershipUrl,{headers}),{tenantId});
+  }
+  const challenge=await send({nonce:undefined});
+  assert.equal(challenge.status,401);
+  assert.equal((await challenge.json()).error,'use_dpop_nonce');
+  assert.equal(challenge.headers.get('dpop-nonce'),nonce);
+  assert.equal(events[0].reason,'dpop_nonce_required');
+  assert.equal(reads,0);
+  const response=await send({nonce});
+  assert.equal(response.status,200);
+  assert.equal(reads,1);
+  const wrong=await send({nonce,htu:membershipUrl+'/other'});
+  assert.equal(wrong.status,401);
+  assert.equal(wrong.headers.has('www-authenticate'),true);
+  assert.equal(wrong.headers.has('dpop-nonce'),false);
+  assert.equal(events[2].reason,'dpop_uri');
+  assert.equal(reads,1);
+
+  const changedPath=canonicalConsumerRequest(new Request(origin+'//other.example.test/path',{headers:{host}}),origin);
+  assert.equal(new URL(changedPath.url).origin,origin);
+  const signed=await request(access,{htu:membershipUrl,nonce});
+  await rejects(adapter,new Request(changedPath.url,{headers:signed.headers}),'invalid_dpop_proof',{scopes:[membershipScope]});
 });
