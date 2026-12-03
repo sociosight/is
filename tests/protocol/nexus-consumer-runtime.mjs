@@ -58,7 +58,7 @@ export async function runConsumerRuntimeTests(t,f,{ig=false}={}){
  const locationFrom=async response=>{
   const body=await response.text();assert.ok(response.status<400,body);
   const location=response.headers.get('location')??JSON.parse(body).url;assert.ok(location);
-  return new URL(location);
+  return new URL(location, origin);
  };
  const authorizeCode=async(sessionHeaders=login.headers)=>{
   const redirect=await locationFrom(await requestAuthorization(sessionHeaders));
@@ -86,7 +86,7 @@ export async function runConsumerRuntimeTests(t,f,{ig=false}={}){
  let token;
  await t.test('Stage 2D: private-key resource issuance crosses generation-bound code barrier',async()=>{
   const result=await redeem(await authorizeCode());assert.equal(result.status,200,JSON.stringify(result.body));token=result.body.access_token;assert.ok(token);
-  assert.equal((await pool.query('SELECT 1 FROM identity_consumer_codes WHERE client_id=$1',[client.client_id])).rowCount,1);
+  assert.equal((await pool.query('SELECT 1 FROM identity_consumer_codes WHERE client_id=$1 AND token_id=$2',[client.client_id, decodeJwt(token).jti])).rowCount,1);
  });
  const nonce=createDpopNonceService(integration.registry);let nonceValue=await nonce.issue(jkt);
  const deps={enabled:()=>true,ready:()=>true,publicOrigin,transportOrigin:"https://0.0.0.0:5180",service:createConsumerService(integration.boundary),trustedMutationOrigin:async r=>r.headers.get('origin')===bffOrigin};

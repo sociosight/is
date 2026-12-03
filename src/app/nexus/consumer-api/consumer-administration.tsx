@@ -9,7 +9,7 @@ import type { Action, SubmitAction } from './consumer-maintenance';
 type JournalEntry = {request_id:string;action:Action;state:string;created_at:string;environment:string;reason:string;client_id:string|null};
 type Client = {
   client_id:string; application:string; application_status:string; application_id:string; name:string|null; environment:string; origin:string|null;
-  callbacks:string[]|null; scopes:string[]|null; operations:string[]; can_manage:boolean; inSync:boolean;
+  callbacks:string[]|null; scopes:string[]|null; operation_grants:{operation:string;enabled:boolean}[]; can_manage:boolean; inSync:boolean;
   disabled:boolean|null; binding_enabled:boolean|null; effective_state:'enabled'|'disabled'|'retired'|'review_required';
   keys:{jwks:{keys:object[]};keyThumbprints:{kid:string;thumbprint:string}[]}|null; last_action:JournalEntry|null;
 };
@@ -19,7 +19,7 @@ type Administration = {
   clients:Client[]; journal:JournalEntry[]; truncated:boolean;
   registeredOperations:{application_id:string;environment:string;operation:string}[];
   reconciliations:{request_id:string;action:Action;environment:string;state:string;orphan_client_id:string|null}[];
-  profile:{issuer:string;audience:string;scopes:string[];algorithm:string;curve:string;pkce:string};
+  profile:{issuer:string;audience:string;scopes:string[];algorithm:string;curve:string;pkce:string;legacyEnvironment:string};
 };
 type Status = {
   configured:boolean;runtimeEnabled:boolean;administrationEnabled:boolean;authorized:boolean;identityConfigured:boolean;
@@ -47,6 +47,8 @@ const knownErrors:Record<string,string>={
   invalid_callback:'Enter a canonical HTTPS origin and an exact HTTPS callback URI.',
   invalid_scopes:'Select at least one supported Consumer scope.',
   invalid_operations:'Select registered operations and include the access evaluation scope when granting them.',
+  operation_scope_required:'This client needs the access evaluation scope before it can receive operation grants.',
+  unknown_operation_grant:'Refresh the inventory. The operation is no longer granted to this client.',
   invalid_operation_grant:'The operation must be registered for this application and environment.',
   invalid_application:'Select an active registry application.',
   invalid_body:'Complete the required fields and confirmation.',
@@ -133,6 +135,37 @@ function RegistrationForm({data, environments, disabled, submit, close}: {
       <button type="button" className="button secondary" onClick={close}>Cancel</button>
     </div>
   </form>;
+}
+
+function OperationGrants({client, catalog, effective, writable, busy, submit}: {
+  client:Client; catalog:Administration['registeredOperations']; effective:boolean; writable:boolean; busy:boolean; submit:SubmitAction;
+}) {
+  const [editing,setEditing]=useState<string|null>(null);
+  const registered=catalog.filter(row=>row.application_id===client.application_id&&row.environment===client.environment);
+  const operations=[...new Set([...registered.map(row=>row.operation),...client.operation_grants.map(grant=>grant.operation)])].sort();
+  if(!operations.length)return <p>No registered operations or client grants for this application and environment.</p>;
+  return <section aria-label="Client operation grants">
+    <h3>Client operation grants</h3>
+    <ul>{operations.map(operation=>{
+      const grant=client.operation_grants.find(row=>row.operation===operation);
+      const enabled=grant?.enabled===true;
+      const canEnable=registered.some(row=>row.operation===operation)&&client.binding_enabled===true&&
+        client.application_status==='active'&&client.scopes?.includes('nexus:access:evaluate');
+      return <li key={operation}>
+        <p><code>{operation}</code> · {grant?(enabled?'Granted, enabled':'Granted, disabled'):'No client grant'} · {enabled&&effective?'Effective':'Ineffective'}</p>
+        {writable&&(enabled||canEnable)&&<button type="button" className="button secondary" disabled={busy}
+          onClick={()=>setEditing(editing===operation?null:operation)}>{enabled?'Disable grant':grant?'Enable grant':'Grant operation'}</button>}
+        {writable&&editing===operation&&(enabled||canEnable)&&<form className="admin-form" onSubmit={event=>{
+          event.preventDefault();
+          submit('set_operation_grant',{clientId:client.client_id,environment:client.environment,operation,enabled:!enabled},event.currentTarget);
+          setEditing(null);
+        }}>
+          <AuditConfirmation label={`Confirm ${enabled?'disable':'enable'} for ${operation}`} />
+          <button type="submit" className="button" disabled={busy}>Save grant</button>
+        </form>}
+      </li>;
+    })}</ul>
+  </section>;
 }
 
 export function ConsumerAdministration() {
@@ -244,21 +277,29 @@ export function ConsumerAdministration() {
       {available&&maintenance&&!activeClient&&<ConsumerMaintenance key={maintenance.action} action={maintenance.action}
         environment={availableEnvironments.at(-1)??''} disabled={writesBlocked}
         submit={submit} cancel={()=>setMaintenance(null)} />}
-      {available&&data&&<details><summary>Registered application operations</summary>
-        <form className="admin-form" onSubmit={event=>{
+      {data&&<details><summary>Registered application operations ({data.registeredOperations.length})</summary>
+        {data.registeredOperations.length===0?<p>No application operations registered.</p>:<ul>{data.registeredOperations.map(entry=><li
+          key={`${entry.application_id}/${entry.environment}/${entry.operation}`}>
+          {data.applications.find(application=>application.id===entry.application_id)?.name??entry.application_id} · {entry.environment} · <code>{entry.operation}</code>
+        </li>)}</ul>}
+        {available&&<form className="admin-form" onSubmit={event=>{
           event.preventDefault();const form=event.currentTarget;const values=new FormData(form);
           submit('register_operation',{applicationId:values.get('applicationId'),environment:values.get('environment'),operation:values.get('operation')},form);
         }}>
           <ApplicationOptions applications={data.applications} environments={availableEnvironments} />
           <label>Operation identifier <input name="operation" required maxLength={120} pattern="[a-z][a-z0-9_.:\-]{1,119}" /></label>
-          <p>Register an operation for this application and environment. A client receives it only when an operator selects it during registration.</p>
+          <p>Register an operation for this application and environment. Assign it from a client’s operation grants or during client registration.</p>
           <AuditConfirmation label="Confirm operation registration" />
           <button type="submit" className="button secondary" disabled={writesBlocked}>Register operation</button>
-        </form>
+        </form>}
       </details>}
       {data?.truncated&&<p>Showing the latest 100 journal entries and up to 200 registrations or applications.</p>}
       {data?.clients.length===0&&<p>No Consumer registrations returned.</p>}
       {data?.clients.map(client=>{
+        const grantWritable=available&&availableEnvironments.includes(client.environment)&&client.binding_enabled!==null;
+        const effective=result?.status.runtimeEnabled===true&&result.status.identityOperational&&result.status.membershipsOperational&&
+          availableEnvironments.includes(client.environment)&&Boolean(client.origin||client.environment===data.profile.legacyEnvironment)&&
+          client.effective_state==='enabled'&&client.scopes?.includes('nexus:access:evaluate')===true;
         const allowed=available&&client.can_manage&&availableEnvironments.includes(client.environment)&&client.binding_enabled===true;
         const actions:('enable'|'disable'|'retire'|'keys')[]=[];
         if(allowed&&client.inSync&&client.disabled===true&&data.resourceReady&&client.application_status==='active')actions.push('enable');
@@ -273,9 +314,9 @@ export function ConsumerAdministration() {
             <dt>Application origin</dt><dd>{client.origin??'Legacy deployment origin policy'}</dd>
             <dt>Callback</dt><dd>{client.callbacks?.join(', ')||'Missing'}</dd>
             <dt>Allowed scopes</dt><dd>{client.scopes?.join(', ')||'None'}</dd>
-            <dt>Allowed operations</dt><dd>{client.operations.join(', ')||'None'}</dd>
             <dt>Last action</dt><dd>{client.last_action?`${actionLabels[client.last_action.action]} · ${client.last_action.state} · ${new Date(client.last_action.created_at).toLocaleString()}`:'No journal entry'}</dd>
           </dl>
+          <OperationGrants client={client} catalog={data.registeredOperations} effective={effective} writable={grantWritable} busy={writesBlocked} submit={submit} />
           {client.keys?<>
             <ul>{client.keys.keyThumbprints.map(key=><li key={key.kid}><code>{key.kid}</code> · <code>{key.thumbprint}</code></li>)}</ul>
             <details><summary>Public JWKS</summary><pre className="consumer-jwks">{JSON.stringify(client.keys.jwks,null,2)}</pre></details>

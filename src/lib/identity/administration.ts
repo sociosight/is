@@ -44,7 +44,7 @@ export async function publicKeys(value:unknown){
  }catch{return fail('invalid_public_keys');}}
  return obj as {keys:Record<string,unknown>[]};
 }
-export interface AdminInput {action:'resource'|'provision'|'disable'|'enable'|'keys'|'revoke_token'|'invalidate'|'retire'|'register_operation';requestId:string;reason:string;environment:string;applicationId?:string;clientId?:string;assertion?:string;jwks?:unknown;operations?:string[];scopes?:string[];origin?:string;callback?:string;name?:string;tokenId?:string;kind?:'session'|'user'|'sender_key'|'signing_key';key?:string}
+export interface AdminInput {action:'resource'|'provision'|'disable'|'enable'|'keys'|'revoke_token'|'invalidate'|'retire'|'register_operation'|'set_operation_grant';requestId:string;reason:string;environment:string;applicationId?:string;clientId?:string;assertion?:string;jwks?:unknown;operations?:string[];grantEnabled?:boolean;scopes?:string[];origin?:string;callback?:string;name?:string;tokenId?:string;kind?:'session'|'user'|'sender_key'|'signing_key';key?:string}
 export async function parseAdminInput(raw:unknown):Promise<AdminInput>{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail('invalid_body');const r=raw as Record<string,unknown>;
  const common=['action','requestId','reason','environment'];const fields:Record<string,string[]>={resource:[],provision:['applicationId','jwks','operations'],disable:['clientId'],enable:['clientId'],keys:['clientId','jwks','assertion'],revoke_token:['tokenId'],invalidate:['kind','key']};
@@ -105,6 +105,7 @@ const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{1
 const consumerAdminActions = {
  provision: ['applicationId','name','origin','callback','jwks','scopes','operations'],
  register_operation: ['applicationId','operation'],
+ set_operation_grant: ['clientId','operation','enabled'],
  enable: ['clientId'], disable: ['clientId'], retire: ['clientId'],
  keys: ['clientId','jwks','assertion'], resource: [],
 } as const;
@@ -152,9 +153,13 @@ export async function parseGenericAdminInput(raw:unknown,environments:readonly s
   Object.assign(result,{name:input.name.trim(),origin:input.origin,callback:input.callback,
    scopes:[...input.scopes].sort(),operations:[...input.operations].sort()});
  }
- if(action==='register_operation'){
+ if(action==='register_operation'||action==='set_operation_grant'){
   if(typeof input.operation!=='string'||!consumerOperationPattern.test(input.operation))return fail('invalid_operations');
   result.operations=[input.operation];
+  if(action==='set_operation_grant'){
+   if(typeof input.enabled!=='boolean')return fail('invalid_body');
+   result.grantEnabled=input.enabled;
+  }
  }
  if(action==='keys'){
   if(typeof input.assertion!=='string'||input.assertion.length>4096)return fail('invalid_assertion');
@@ -224,6 +229,10 @@ async function executeAdministration(pool: Pool, policy: CredentialPolicy, provi
   if(registered.rowCount!==operations.length)return fail('invalid_operation_grant',409);
  };
  let expectedKeyThumbprints:unknown;
+ let effectiveOperations:string[]|undefined;
+ const grantedOperations=async()=> (await tx.query(`SELECT operation FROM nexus_consumer_operations
+  WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND environment=$4 AND enabled ORDER BY operation FOR SHARE`,
+  [policy.issuer,clientId,policy.audience,policy.environment])).rows.map(row=>row.operation as string);
  const checkBinding=async()=>{
   const link=await tx.query(`SELECT b.enabled, b.scopes, b.application_id, o.redirect_uris, to_jsonb(o)->>'consumer_origin' AS origin FROM identity_credential_bindings b
    JOIN nexus_application_oauth_clients o ON o.oauth_client_id=b.client_id
@@ -242,18 +251,26 @@ async function executeAdministration(pool: Pool, policy: CredentialPolicy, provi
     if(!Array.isArray(binding.redirect_uris)||binding.redirect_uris.length!==1||typeof binding.redirect_uris[0]!=='string')return fail('invalid_binding',409);
     callback=binding.redirect_uris[0];
    }
+   if(input.action==='set_operation_grant'&&input.grantEnabled){
+    if(!binding.enabled)return fail('client_retired',409);
+    if(!scopes.includes('nexus:access:evaluate'))return fail('operation_scope_required',409);
+    await checkApplication();
+    await checkOperationCatalog(input.operations!);
+   }
    if(input.action==='enable'){
     if(!scopes.length||scopes.some(scope=>!nexusScopes.includes(scope)))return fail('invalid_binding',409);
     await checkApplication();
-    const grants=(await tx.query(`SELECT operation FROM nexus_consumer_operations
-     WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND environment=$4 AND enabled ORDER BY operation FOR SHARE`,
-     [policy.issuer,clientId,policy.audience,policy.environment])).rows.map(row=>row.operation as string);
+    const grants=await grantedOperations();
     if(binding.origin)await checkOperationCatalog(grants);
     const registration=(await tx.query(`SELECT result FROM identity_credential_administration
      WHERE issuer=$1 AND environment=$2 AND action='provision' AND state='complete'
        AND result->>'applicationId'=$3 AND result->>'clientId'=$4`,
      [policy.issuer,policy.environment,knownApplicationId,clientId])).rows[0]?.result;
-    if(!registration || !isDeepStrictEqual([...(registration.operations??[])].sort(),grants) ||
+    const auditedGrants=(await tx.query(`SELECT result->'effectiveOperations' AS operations FROM identity_credential_administration
+     WHERE issuer=$1 AND environment=$2 AND state='complete' AND action='register_operation'
+       AND result->>'intent'='set_operation_grant' AND result->>'clientId'=$3
+     ORDER BY created_at DESC LIMIT 1`,[policy.issuer,policy.environment,clientId])).rows[0]?.operations;
+    if(!registration || !isDeepStrictEqual([...(auditedGrants??registration.operations??[])].sort(),grants) ||
        !isDeepStrictEqual([...(registration.scopes??[])].sort(),[...scopes].sort()) ||
        (binding.origin && (registration.origin!==binding.origin || registration.callback!==callback)))return fail('registration_review_required',409);
     if(binding.origin){
@@ -308,12 +325,12 @@ async function executeAdministration(pool: Pool, policy: CredentialPolicy, provi
    if(!hasResourceProfile(await provider.getResource(),policy.audience))return fail('resource_not_ready',409);
   }else if(clientId)await checkBinding();
  }
- await tx.query('INSERT INTO identity_credential_administration(request_id,actor_id,action,payload_digest,reason,issuer,environment,result) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[input.requestId,principal.userId,input.action,hash,input.reason,policy.issuer,policy.environment,JSON.stringify({...(generic?{profile:'generic'}:igCallback?{profile:'ig'}:{}),applicationId:knownApplicationId??null,clientId:clientId??null,tokenId:input.tokenId??null,kind:input.kind??null,key:input.key??null})]);await tx.query('COMMIT');reserved=true;
+ await tx.query('INSERT INTO identity_credential_administration(request_id,actor_id,action,payload_digest,reason,issuer,environment,result) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[input.requestId,principal.userId,input.action==='set_operation_grant'?'register_operation':input.action,hash,input.reason,policy.issuer,policy.environment,JSON.stringify({...(input.action==='set_operation_grant'?{intent:input.action}:{}),...(generic?{profile:'generic'}:igCallback?{profile:'ig'}:{}),applicationId:knownApplicationId??null,clientId:clientId??null,tokenId:input.tokenId??null,kind:input.kind??null,key:input.key??null})]);await tx.query('COMMIT');reserved=true;
  if(input.action==='resource'){
  const found=await provider.getResource();if(found)return fail('resource_already_exists',409);
  await provider.createResource({identifier:policy.audience,name:igCallback||generic?'Nexus Consumer v1':'Nexus Development',accessTokenTtl:300,signingAlgorithm:'EdDSA',allowedScopes:nexusScopes,dpopBoundAccessTokensRequired:true});
  if(!hasResourceProfile(await provider.getResource(),policy.audience))return fail('resource_readback_failed',503);
- }else if(input.action!=='register_operation'){
+ }else if(input.action!=='register_operation'&&input.action!=='set_operation_grant'){
  if(input.action==='provision'){
  await tx.query('BEGIN');await check();await checkApplication();
  if((await tx.query("SELECT 1 FROM identity_credential_administration WHERE issuer=$1 AND environment=$4 AND request_id<>$2 AND action='provision' AND state<>'complete' AND result->>'applicationId'=$3",[policy.issuer,input.requestId,input.applicationId,policy.environment])).rowCount)return fail('incomplete_operation_review_required',409);
@@ -354,6 +371,18 @@ async function executeAdministration(pool: Pool, policy: CredentialPolicy, provi
   await checkApplication();
   await tx.query(`INSERT INTO nexus_consumer_application_operations(application_id,environment,operation)
    VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[knownApplicationId,policy.environment,input.operations?.[0]]);
+ }else if(input.action==='set_operation_grant'){
+  await checkBinding();
+  const args=[policy.issuer,clientId,policy.audience,policy.environment,input.operations?.[0]];
+  if(input.grantEnabled){
+   await tx.query(`INSERT INTO nexus_consumer_operations(issuer,client_id,audience,environment,operation,enabled)
+    VALUES($1,$2,$3,$4,$5,true) ON CONFLICT(issuer,client_id,audience,environment,operation) DO UPDATE SET enabled=true`,args);
+  }else{
+   const disabled=await tx.query(`UPDATE nexus_consumer_operations SET enabled=false
+    WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND environment=$4 AND operation=$5`,args);
+   if(disabled.rowCount!==1)return fail('unknown_operation_grant',404);
+  }
+  effectiveOperations=await grantedOperations();
  }else if(input.action==='provision'){
  if(igCallback||generic)await checkApplication();
  if(generic)await checkOperationCatalog(input.operations??[]);
@@ -376,7 +405,7 @@ async function executeAdministration(pool: Pool, policy: CredentialPolicy, provi
  else if(input.action==='invalidate'){await tx.query(`INSERT INTO identity_credential_epochs(issuer,kind,subject_key,generation,enabled) VALUES($1,$2,$3,2,false) ON CONFLICT(issuer,kind,subject_key) DO UPDATE SET generation=identity_credential_epochs.generation+1,enabled=false`,[policy.issuer,input.kind,input.key]);}
  const keys=(input.jwks as Awaited<ReturnType<typeof publicKeys>>|undefined)?.keys;
  const keyThumbprints=(igCallback||generic)&&keys?await Promise.all(keys.map(async key=>({kid:key.kid,thumbprint:await calculateJwkThumbprint(key)}))):undefined;
- const result={action:input.action,clientId:clientId??null,disabled:input.action!=='enable',...(keys?{keyIds:keys.map(k=>k.kid)}:{}),...(keyThumbprints?{keyThumbprints}:{}),...(input.operations?{operations:input.operations,scopes,audience:policy.audience}:{}),...(generic&&input.action==='provision'?{origin:input.origin,callback}:{}),...(generic?{environment:policy.environment}:{})};const recorded=await audit('complete',result);await tx.query('COMMIT');return recorded;
+ const result={action:input.action,clientId:clientId??null,disabled:input.action!=='enable',...(keys?{keyIds:keys.map(k=>k.kid)}:{}),...(keyThumbprints?{keyThumbprints}:{}),...(input.operations?{operations:input.operations,scopes,audience:policy.audience}:{}),...(generic&&input.action==='provision'?{origin:input.origin,callback}:{}),...(generic?{environment:policy.environment}:{}),...(effectiveOperations?{effectiveOperations,grantEnabled:input.grantEnabled}:{})};const recorded=await audit('complete',result);await tx.query('COMMIT');return recorded;
  }catch(e){await tx.query('ROLLBACK').catch(()=>{});if(reserved){if(clientId&&(['provision','keys'].includes(input.action)||enableAttempted))await provider.updateClient(clientId,{disabled:true}).catch(()=>{});await tx.query("UPDATE identity_credential_administration SET state='failed',result=result||$2::jsonb WHERE request_id=$1 AND state='started'",[input.requestId,JSON.stringify({clientId:clientId??null})]).catch(()=>{});}throw e;
  }finally{if(!igCallback&&!generic)await tx.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[lockKey]).catch(()=>{});tx.release();}
  });

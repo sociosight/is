@@ -1,9 +1,11 @@
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import type { ConsumerIdentity } from "../identity/consumer-integration.ts";
-import { readPolicyState, listEffectiveTenants, readEffectiveContext, isOperationAllowed } from "../nexus-eligibility/policy.ts";
-export class ConsumerError extends Error {
-  readonly status:number; readonly code:string;
-  constructor(status:number,code:string){super(code);this.status=status;this.code=code;}
+import { IdentityOperationError } from "../identity/operation-error.ts";
+import { explainEligibilityDenial, readPolicyState, listEffectiveTenants, readEffectiveContext, isOperationAllowed } from "../nexus-eligibility/policy.ts";
+export class ConsumerError extends IdentityOperationError {
+  readonly code:string;
+  readonly diagnostic?:string;
+  constructor(status:number,code:string,diagnostic?:string){super(status,code);this.code=code;this.diagnostic=diagnostic;}
 }
 export const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -15,7 +17,7 @@ const membership=(row:{role:string;membership_version:string})=>{
   return {role:row.role,status:"active",version:Number(row.membership_version)};
 };
 export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:ReadonlySet<string>){
-  return {async execute(request:Request,op:ConsumerOperation,input:ConsumerInput,requestId:string){
+  return {async execute(request:Request,op:ConsumerOperation,input:ConsumerInput,requestId:string,observeDenial?:(reason:string)=>void){
     const value=await identity.run(request,[scopeFor[op]],async(tx,human,at,deadline)=>{
       const origin=request.headers.get('origin');
       if(legacyOrigins && origin!==null){
@@ -24,12 +26,11 @@ export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:R
             AND l.environment=$3 AND l.purpose='nexus_consumer'`,
           [human.clientId,human.applicationId,human.environment])).rows[0];
         if(!link || (link.origin===null ? !legacyOrigins.has(origin) : link.origin!==origin)){
-          throw new ConsumerError(403,'invalid_request');
+          throw new ConsumerError(403,'invalid_request','origin_rejected');
         }
       }
       const {revision,consumerGrant:epoch}=await readPolicyState(tx);
-      if(!revision) throw new ConsumerError(503,"dependency_unavailable");
-      if(!epoch) throw new ConsumerError(503,"dependency_unavailable");
+      if(!revision||!epoch)throw new ConsumerError(503,"dependency_unavailable","policy_state_unavailable");
       // Authenticated, persistent per-caller budget shared by every instance.
       const budget=hash(JSON.stringify([human.issuer,human.clientId,human.userId]));
       const attempts=await tx.query(`INSERT INTO nexus_consumer_rate_limits(budget_key,window_start,attempts) VALUES($1,clock_timestamp(),1)
@@ -73,14 +74,21 @@ export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:R
       if(op==="decision"){
         const grant=await isOperationAllowed(tx,human,input.operation!);
         const id=await audit(row&&grant?"allow":"deny",input.operation!,[input.tenantId,input.applicationId]);
-        if(!row||!grant)return {allowed:false,code:"access_denied",decisionId:id};
+        if(!row||!grant){
+          if(observeDenial)observeDenial(!sameApp?'application_mismatch':!row
+            ? await explainEligibilityDenial(tx,human,input.tenantId!) : 'missing_operation_grant');
+          return {allowed:false,code:"access_denied",decisionId:id};
+        }
         if(!Number.isSafeInteger(Number(row.membership_version)))throw new ConsumerError(503,"dependency_unavailable");
         return {allowed:true,code:"access_allowed",decisionId:id,caller:{clientId:human.clientId,applicationId:human.applicationId,environment:human.environment},actor,
           tenantId:row.id,target:{applicationId:human.applicationId,operation:input.operation},membershipVersion:Number(row.membership_version),
           versions:{tenant:row.tenant_version,application:row.application_version,entitlement:row.entitlement_version,consumerGrant:epoch},evaluatedAt:at.toISOString(),validUntil:deadline.toISOString()};
       }
       await audit(row?"read":"deny",op,[input.tenantId,input.applicationId]);
-      if(!row)return {unavailable:true}; // Transport maps generic hidden/not-found identically after audit commit.
+      if(!row){
+        if(observeDenial)observeDenial(sameApp?await explainEligibilityDenial(tx,human,input.tenantId!):'application_mismatch');
+        return {unavailable:true};
+      }
       if(op==="membership")return {tenantId:row.id,actor,membership:membership(row),evaluatedAt:at.toISOString()};
       return {tenantId:row.id,applicationId:human.applicationId,enabled:true,effective:true,version:row.entitlement_version,evaluatedAt:at.toISOString()};
     });

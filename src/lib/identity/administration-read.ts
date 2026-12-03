@@ -35,8 +35,9 @@ export async function readConsumerAdministration(pool:Pool, policy:CredentialPol
        AND c."applicationType"='web') IS TRUE AS profile_ready,
       b.enabled AS binding_enabled,b.scopes,a.status AS application_status,e.enabled AS epoch_enabled,
       ARRAY(SELECT "resourceId" FROM "oauthClientResource" WHERE "clientId"=o.oauth_client_id ORDER BY 1) AS resources,
-      ARRAY(SELECT operation FROM nexus_consumer_operations g WHERE g.issuer=b.issuer AND g.client_id=b.client_id
-        AND g.audience=b.audience AND g.environment=b.environment AND g.enabled ORDER BY 1) AS operations
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('operation',g.operation,'enabled',g.enabled) ORDER BY g.operation)
+        FROM nexus_consumer_operations g WHERE g.issuer=b.issuer AND g.client_id=b.client_id
+          AND g.audience=b.audience AND g.environment=b.environment),'[]'::jsonb) AS operation_grants
       FROM nexus_application_oauth_clients o JOIN nexus_applications a ON a.id=o.application_id
       LEFT JOIN "oauthClient" c ON c."clientId"=o.oauth_client_id
       LEFT JOIN identity_credential_bindings b ON b.client_id=o.oauth_client_id AND b.application_id=o.application_id
@@ -44,13 +45,13 @@ export async function readConsumerAdministration(pool:Pool, policy:CredentialPol
       LEFT JOIN identity_credential_epochs e ON e.issuer=$1 AND e.kind='client' AND e.subject_key=o.oauth_client_id
       WHERE ${purposeReadExpression}='nexus_consumer' AND ($5::text IS NULL OR o.oauth_client_id=$5)
       ORDER BY o.environment,a.name,o.oauth_client_id LIMIT 201`,[policy.issuer,policy.audience,operatorId,consumerOperatorReference,filters.clientId??null])).rows : [];
-    const journal=dependencies.journal ? (await tx.query(`SELECT request_id,action,state,reason,created_at,environment,
+    const journal=dependencies.journal ? (await tx.query(`SELECT request_id,COALESCE(result->>'intent',action) AS action,state,reason,created_at,environment,
       result->>'applicationId' AS application_id,result->>'clientId' AS client_id
       FROM identity_credential_administration WHERE issuer=$1 AND ($2::uuid IS NULL OR request_id=$2)
         AND ($3::text IS NULL OR result->>'clientId'=$3)
       ORDER BY (state='complete'),created_at DESC LIMIT 101`,[policy.issuer,filters.requestId??null,filters.clientId??null])).rows : [];
     const lastActions=dependencies.journal ? (await tx.query(`SELECT DISTINCT ON (result->>'clientId')
-      result->>'clientId' AS client_id,action,state,created_at,request_id
+      result->>'clientId' AS client_id,COALESCE(result->>'intent',action) AS action,state,created_at,request_id
       FROM identity_credential_administration WHERE issuer=$1 AND result->>'clientId'=ANY($2::text[])
       ORDER BY result->>'clientId',created_at DESC`,[policy.issuer,clients.slice(0,200).map(client=>client.client_id)])).rows : [];
     const reconciliations=dependencies.journal && dependencies.identity ? (await tx.query(`SELECT j.request_id,j.action,j.environment,j.state,
@@ -72,13 +73,14 @@ export async function readConsumerAdministration(pool:Pool, policy:CredentialPol
         : client.disabled===true || client.epoch_enabled===false ? 'disabled'
         : resourceReady && inSync && client.disabled===false && client.epoch_enabled===true && client.application_status==='active'
           ? 'enabled' : 'review_required';
-      return {...client,keys,inSync,effective_state,last_action:lastActions.find(action=>action.client_id===client.client_id)??null};
+      return {...client,operations:(client.operation_grants as {operation:string;enabled:boolean}[]).filter(grant=>grant.enabled).map(grant=>grant.operation),
+        keys,inSync,effective_state,last_action:lastActions.find(action=>action.client_id===client.client_id)??null};
     }));
     return {schemaReady,purposeReady,resourceReady,resourcePresent:Boolean(resource),identitySchemaReady:dependencies.identity===true,
       membershipSchemaReady:dependencies.memberships===true,applications:applications.slice(0,200),registeredOperations,
       clients:safeClients,journal:journal.slice(0,100),reconciliations,
       truncated:clients.length>200||applications.length>200||journal.length>100,
-      profile:{issuer:policy.issuer,audience:policy.audience,scopes:nexusScopes,
+      profile:{issuer:policy.issuer,audience:policy.audience,legacyEnvironment:policy.environment,scopes:nexusScopes,
         authentication:'private_key_jwt',algorithm:'ES256',curve:'P-256',pkce:'S256',dpop:true,consent:true,accessTokenTtl:300}};
   } catch(error) {
     await tx.query('ROLLBACK').catch(()=>{});

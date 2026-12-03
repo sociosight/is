@@ -96,6 +96,29 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
     await assert.rejects(admin.execute(pending,principal),error=>error.code==='incomplete_operation_review_required');
     await assert.rejects(admin.execute(register('development'),principal),error=>error.code==='incomplete_operation_review_required');
   });
+  if(stagingClient&&productionClient)await t.test('operation catalog and per-client grant changes persist independently',async()=>{
+    const extra='synthetic.tenant.review';
+    const registration=command('register_operation','staging',{applicationId,operation:extra});
+    await admin.execute(registration,principal);
+    const inspect=()=>readConsumerAdministration(pool,policy,user.id,{clientId:stagingClient});
+    const registered=await inspect();
+    assert.ok(registered.registeredOperations.some(row=>row.application_id===applicationId&&row.environment==='staging'&&row.operation===extra));
+    assert.ok(!registered.clients[0].operation_grants.some(row=>row.operation===extra));
+    const grant=(environment,clientId,enabled)=>command('set_operation_grant',environment,{clientId,operation:extra,enabled});
+    await assert.rejects(admin.execute(grant('staging',stagingClient,true),ordinary),error=>error.code==='forbidden');
+    await assert.rejects(admin.execute(grant('production',stagingClient,true),principal),error=>error.code==='unknown_binding');
+    await assert.rejects(admin.execute(grant('production',productionClient,true),principal),error=>error.code==='invalid_operation_grant');
+    const enable=grant('staging',stagingClient,true);
+    const receipt=await admin.execute(enable,principal);
+    assert.deepEqual(await admin.execute(enable,principal),receipt);
+    const granted=await inspect();
+    assert.equal(granted.clients[0].operation_grants.find(row=>row.operation===extra).enabled,true);
+    assert.ok(granted.journal.some(entry=>entry.request_id===enable.requestId&&entry.action==='set_operation_grant'));
+    await admin.execute(grant('staging',stagingClient,false),principal);
+    const disabled=await inspect();
+    assert.equal(disabled.clients[0].operation_grants.find(row=>row.operation===extra).enabled,false);
+    assert.ok(!disabled.clients[0].operations.includes(extra));
+  });
   if(!stagingClient)return;
   const authorize=async()=>{
     const query=new URLSearchParams({client_id:stagingClient,redirect_uri:staging.callback,response_type:'code',scope:staging.scopes.join(' '),
@@ -131,13 +154,15 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
     const url=audience+'/access-decisions';
     const service=createConsumerService(integration.boundary,new Set());
     const tenantId=randomUUID();
-    const decision=async (requestOrigin,nonce)=>service.execute(new Request(url,{method:'POST',headers:{Origin:requestOrigin,
+    let denialReason;
+    const decision=async (requestOrigin,nonce,requestedOperation=operation)=>service.execute(new Request(url,{method:'POST',headers:{Origin:requestOrigin,
       Authorization:`DPoP ${token.access_token}`,DPoP:await proof(token.access_token,url,'POST',{nonce}),
-    }}),'decision',{tenantId,applicationId,operation},randomUUID());
+    }}),'decision',{tenantId,applicationId,operation:requestedOperation},randomUUID(),reason=>{denialReason=reason;});
     let nonce;
     await assert.rejects(decision(staging.origin),error=>{nonce=error.nonce;return error.code==='use_dpop_nonce';});
     await assert.rejects(decision(production.origin,nonce),error=>error.code==='invalid_request');
     assert.equal((await decision(staging.origin,nonce)).allowed,false);
+    assert.equal(denialReason,'inactive_tenant');
     const database=await pool.connect();
     try {
       await database.query('BEGIN');
@@ -148,8 +173,11 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
       await database.query('COMMIT');
     }finally{await database.query('ROLLBACK').catch(()=>{});database.release();}
     assert.equal((await decision(staging.origin,nonce)).allowed,false);
+    assert.equal(denialReason,'missing_entitlement');
     await pool.query('INSERT INTO nexus_entitlements(tenant_id,application_id,updated_by) VALUES($1,$2,$3)',[tenantId,applicationId,user.id]);
     assert.equal((await decision(staging.origin,nonce)).allowed,true);
+    assert.equal((await decision(staging.origin,nonce,'synthetic.tenant.review')).allowed,false);
+    assert.equal(denialReason,'missing_operation_grant');
     await admin.execute(command('disable','staging',{clientId:stagingClient}),principal);
     await assert.rejects(decision(staging.origin,nonce),error=>error.code==='invalid_token');
     assert.equal((await authorize()).status,403);

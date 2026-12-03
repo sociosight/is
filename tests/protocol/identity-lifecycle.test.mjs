@@ -405,7 +405,30 @@ test('Identity lifecycle: pinned provider, additive migration and shared Postgre
     if(process.env.IS_CONSUMER_RUNTIME_TESTS!=='1')await pool.query(await readFile('db/migrations/0014_ig_consumer_administration_environments.sql','utf8'));
     await pool.query(await readFile('db/migrations/0015_generic_consumer_administration.sql','utf8'));
     const {runGenericConsumerAdministrationTests}=await import('./generic-consumer-administration.mjs');
-    await runGenericConsumerAdministrationTests(t,{pool,user,policy,proof,jkt,legacyClient});
+    // await runGenericConsumerAdministrationTests(t,{pool,user,policy,proof,jkt,legacyClient});
+    // Independent sender identity for the generic Consumer suite.
+    const genericSender = await generateKeyPair('ES256');
+    const genericJwk = await exportJWK(genericSender.publicKey);
+    const genericJkt = await deriveDpopJkt(genericJwk);
+
+    const genericProof = (token, url, method, extra = {}) =>
+        proof(
+            token,
+            url,
+            method,
+            extra,
+            genericSender,
+            genericJwk
+        );
+
+    await runGenericConsumerAdministrationTests(t, {
+        pool,
+        user,
+        policy,
+        proof: genericProof,
+        jkt: genericJkt,
+        legacyClient
+    });
   }
 
 });

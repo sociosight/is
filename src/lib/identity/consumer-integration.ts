@@ -20,13 +20,15 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
   const p=options.policy;
   const environments=options.registryEnvironments ?? [p.environment];
   const resolveEnvironment=async (tx:PoolClient,clientId:string) => {
-    const result=await tx.query(`SELECT b.environment FROM identity_credential_bindings b
-      JOIN nexus_application_oauth_clients l ON l.oauth_client_id=b.client_id
-        AND l.application_id=b.application_id AND l.environment=b.environment AND l.purpose='nexus_consumer'
-      WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3 AND b.environment=ANY($4::text[])
-        AND (b.environment=$5 OR to_jsonb(l)->>'consumer_origin' IS NOT NULL)`,
-      [p.issuer,clientId,p.audience,environments,p.environment]);
-    return result.rowCount===1 ? result.rows[0].environment as string : null;
+    const result=await tx.query(`SELECT b.environment, (b.environment=l.environment AND b.environment=ANY($4::text[])
+        AND (b.environment=$5 OR to_jsonb(l)->>'consumer_origin' IS NOT NULL)) AS eligible
+      FROM identity_credential_bindings b JOIN nexus_application_oauth_clients l ON l.oauth_client_id=b.client_id
+        AND l.application_id=b.application_id AND l.purpose='nexus_consumer'
+      WHERE b.issuer=$1 AND b.client_id=$2 AND b.audience=$3`,[p.issuer,clientId,p.audience,environments,p.environment]);
+    const eligible=result.rows.filter(row=>row.eligible===true);
+    if(eligible.length===1)return eligible[0].environment as string;
+    if(result.rowCount===1)throw new CredentialError('invalid_token',{diagnostic:'consumer_environment_mismatch'});
+    return null;
   };
   // Positive eligibility is independent of consumer HTTP gates. Missing binding,
   // wrong environment, disabled app/resource/client or denied epochs fail closed.
@@ -165,7 +167,20 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
   });
   async function profileState(tx:PoolClient,r:Parameters<typeof registry.readCurrentState>[0],d:string,n?:NonceReceipt){
     const state=await registry.readCurrentStateInTransaction(tx,r,d,n);
-    if(!state)return null;
+    if(!state){
+      const result=await tx.query(`SELECT i.environment,a.status AS application_status,l.environment AS linked_environment
+        FROM identity_access_issuances i
+        LEFT JOIN identity_credential_bindings b ON (b.issuer,b.client_id,b.audience,b.environment)=(i.issuer,i.client_id,i.audience,i.environment)
+        LEFT JOIN nexus_applications a ON a.id=b.application_id
+        LEFT JOIN nexus_application_oauth_clients l ON l.oauth_client_id=i.client_id AND l.application_id=b.application_id
+        WHERE i.issuer=$1 AND i.token_id=$2 AND i.token_digest=$3 AND i.client_id=$4 AND i.audience=$5 AND i.revoked_at IS NULL`,
+        [r.issuer,r.tokenId,d,r.clientId,r.audience]);
+      const row=result.rows[0];
+      if(row&&(row.environment!==r.environment||(row.linked_environment&&row.linked_environment!==r.environment)))
+        throw new CredentialError('invalid_token',{diagnostic:'consumer_environment_mismatch'});
+      if(row?.application_status==='disabled')throw new CredentialError('invalid_token',{diagnostic:'inactive_application'});
+      return null;
+    }
     const code=await tx.query(`SELECT 1 FROM identity_consumer_codes g JOIN "oauthClient" c ON c."clientId"=g.client_id
       WHERE g.issuer=$1 AND g.token_id=$2 AND g.token_digest=$3 AND g.client_id=$4 AND g.session_id=$5
         AND c."tokenEndpointAuthMethod"='private_key_jwt'`,[p.issuer,r.tokenId,d,r.clientId,r.sessionId]);

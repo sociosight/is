@@ -10,6 +10,7 @@ export function consumerHandler(op:ConsumerOperation){
     const service=integration?createConsumerService(integration.boundary,new Set((process.env.NEXUS_CONSUMER_TRUSTED_ORIGINS??"").split(","))):{execute:async()=>{throw new Error("Identity unavailable");}};
     return createConsumerHandler({enabled:consumerEnabled,
       ready:()=>process.env.NEXUS_MEMBERSHIPS_ENABLED==="true"&&!!integration,
+      observe:op==="membership"||op==="decision" ? diagnostic=>console.info(JSON.stringify(diagnostic)) : undefined,
       publicOrigin,service,transportOrigin:process.env.NEXUS_CONSUMER_DIRECT_HTTPS_ORIGIN,
       trustedMutationOrigin:async req=>{
         const origin=req.headers.get("origin");

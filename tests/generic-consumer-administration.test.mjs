@@ -50,3 +50,16 @@ test('Production admin mutations still require a session and exact canonical IS 
   assert.equal(result.status,200);
   assert.deepEqual(await result.json(),{environment:'staging'});
 });
+
+
+test('client grant mutation has an explicit target, boolean state and audited confirmation',async()=>{
+  const command={action:'set_operation_grant',environment:'staging',clientId:'synthetic-client',operation:'synthetic.tenant.access',
+    requestId:randomUUID(),reason:'Synthetic grant review',confirmed:true,enabled:false};
+  const parsed=await parseGenericAdminInput(command,environments);
+  assert.equal(parsed.grantEnabled,false);
+  assert.equal(parsed.clientId,command.clientId);
+  assert.deepEqual(parsed.operations,[command.operation]);
+  for(const change of [{enabled:'false'},{operation:'*'},{confirmed:false},{actorId:'forged'},{applicationId:randomUUID()}]){
+    await assert.rejects(parseGenericAdminInput({...command,...change},environments));
+  }
+});

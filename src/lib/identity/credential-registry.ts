@@ -1,12 +1,13 @@
 import { IdentityOperationError } from "./operation-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { CredentialError } from "./access-credentials.ts";
 import type { CredentialPolicy, CredentialReference, HumanState, NonceReceipt } from "./access-credentials.ts";
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 export class LifecycleError extends Error {
   readonly code: "invalid_token" | "identity_unavailable" | "forbidden" | "unsupported_lifecycle";
-  constructor(code: LifecycleError["code"]) { super(code); this.code=code; }
+  constructor(code: LifecycleError["code"], cause?:unknown) { super(code,{cause}); this.code=code; }
 }
 export interface LifecycleActor { actorId: string; requestId: string; reason: string }
 export interface GrantEvidence {
@@ -47,7 +48,7 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
   async function transaction<T>(fn: (tx: PoolClient) => Promise<T>): Promise<T> {
     enabled();
     let tx: PoolClient;
-    try { tx = await pool.connect(); } catch { throw new LifecycleError("identity_unavailable"); }
+    try { tx = await pool.connect(); } catch(error) { throw new LifecycleError("identity_unavailable",error); }
     const start = Date.now();
     try {
       await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
@@ -58,8 +59,8 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
       return result;
     } catch (error) {
       await tx.query("ROLLBACK").catch(() => undefined);
-      if (error instanceof LifecycleError || error instanceof IdentityOperationError) throw error;
-      throw new LifecycleError("identity_unavailable");
+      if (error instanceof LifecycleError || error instanceof IdentityOperationError || error instanceof CredentialError) throw error;
+      throw new LifecycleError("identity_unavailable",error);
     } finally { tx.release(); }
   }
   async function lock(tx: PoolClient, write = false) {

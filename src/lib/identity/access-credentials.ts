@@ -6,7 +6,10 @@ type JwksFetch = Extract<NonNullable<Parameters<typeof verifyJwsAccessToken>[1][
 export type CredentialErrorCode = "invalid_token" | "invalid_dpop_proof" | "insufficient_scope" | "identity_unavailable" | "use_dpop_nonce";
 export class CredentialError extends Error {
   readonly code: CredentialErrorCode;
-  constructor(code: CredentialErrorCode) { super(code); this.code = code; }
+  readonly diagnostic?: 'consumer_environment_mismatch' | 'inactive_application';
+  constructor(code: CredentialErrorCode, options?:{cause?:unknown;diagnostic?:CredentialError['diagnostic']}) {
+    super(code,{cause:options?.cause}); this.code=code; this.diagnostic=options?.diagnostic;
+  }
 }
 export interface CredentialReference {
   readonly issuer: string;
@@ -112,7 +115,7 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
       const token = match[1];
       // Resolve keys solely through the pinned trusted dependency; never token jku/iss.
       let jwks: Awaited<ReturnType<JwksFetch>>;
-      try { jwks = await dependencies.jwksFetch(); } catch { fail("identity_unavailable"); }
+      try { jwks = await dependencies.jwksFetch(); } catch(cause) { throw new CredentialError("identity_unavailable",{cause}); }
       if (!jwks || !Array.isArray(jwks.keys) || jwks.keys.length === 0) fail("identity_unavailable");
       let payload;
       try {
@@ -134,7 +137,7 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
         verifiedProof = await verifyDpopProof({ proofJwt: proof, method: request.method, url: request.url, accessToken: token,
           expectedJkt: jkt, requireAth: true, proofMaxAgeSeconds: 60, signingAlgorithms: ["ES256"],
           replayStore: { reserve: async reservation => {
-            try { return await dependencies.replayStore.reserve(reservation); } catch { fail("identity_unavailable"); }
+            try { return await dependencies.replayStore.reserve(reservation); } catch(cause) { throw new CredentialError("identity_unavailable",{cause}); }
           } },
         });
       } catch (error) { if (error instanceof CredentialError) throw error; fail("invalid_dpop_proof"); }
@@ -142,16 +145,19 @@ export function createIdentityCredentialAdapter(policy: CredentialPolicy, depend
       let environment: string | null = policy.environment;
       if (dependencies.resolveEnvironment) {
         try { environment = await dependencies.resolveEnvironment(payload.client_id); }
-        catch { fail("identity_unavailable"); }
+        catch(cause) { if(cause instanceof CredentialError)throw cause; throw new CredentialError("identity_unavailable",{cause}); }
         if (!environment) fail("invalid_token");
       }
       let nonceReceipt;
       try { nonceReceipt = await dependencies.nonce.validate({ environment, proof, keyThumbprint: jkt, resource: audience, verifiedProof }); }
-      catch (error) { if (error instanceof CredentialError) throw error; fail("identity_unavailable"); }
+      catch (error) { if (error instanceof CredentialError) throw error; throw new CredentialError("identity_unavailable",{cause:error}); }
       const reference: CredentialReference = { issuer, subject: payload.sub, clientId: payload.client_id,
         tokenId: payload.jti, sessionId: payload.sid, audience, environment };
       let state;
-      try { state = await dependencies.readCurrentState(Object.freeze(reference), createHash("sha256").update(token).digest("hex"), nonceReceipt || undefined); } catch { fail("identity_unavailable"); }
+      try { state = await dependencies.readCurrentState(Object.freeze(reference), createHash("sha256").update(token).digest("hex"), nonceReceipt || undefined); } catch(cause) {
+        if(cause instanceof CredentialError)throw cause;
+        throw new CredentialError("identity_unavailable",{cause});
+      }
       if (!state || state.active !== true || state.revoked !== false || state.clientActive !== true || state.userActive !== true || state.sessionActive !== true ||
         state.grantClass !== "human_authorization_code" || !sameReference(reference, state.reference) ||
         !nonempty(state.applicationId)) fail("invalid_token");

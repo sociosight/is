@@ -2,10 +2,10 @@
 
 import type { FormEvent } from 'react';
 
-export type Action = 'provision' | 'register_operation' | 'resource' | 'enable' | 'disable' | 'retire' | 'keys' | 'revoke_token' | 'invalidate';
+export type Action = 'provision' | 'register_operation' | 'set_operation_grant' | 'resource' | 'enable' | 'disable' | 'retire' | 'keys' | 'revoke_token' | 'invalidate';
 export type SubmitAction = (action: Action, fields: Record<string, unknown>, form: HTMLFormElement) => void;
 export const actionLabels: Record<Action, string> = {
-  provision: 'Register disabled client', register_operation: 'Register operation', resource: 'Prepare Nexus resource',
+  provision: 'Register disabled client', register_operation: 'Register operation', set_operation_grant: 'Update operation grant', resource: 'Prepare Nexus resource',
   enable: 'Enable', disable: 'Disable', retire: 'Retire', keys: 'Rotate public keys',
   revoke_token: 'Revoke issued token', invalidate: 'Invalidate credential generation',
 };

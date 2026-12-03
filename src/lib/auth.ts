@@ -4,6 +4,7 @@ import { oauthProvider, DEFAULT_OAUTH_SCOPES } from "@better-auth/oauth-provider
 import { pool } from "@/lib/database";
 import { isEmailPermitted } from "@/lib/admission";
 
+import { observeAuthSchemaCheck } from "./identity/schema-diagnostics.ts";
 import { consumerPolicy, consumerRegistryEnvironments } from "./identity/consumer-policy.ts";
 import { createConsumerIdentityIntegration } from "./identity/consumer-integration.ts";
 import type { IdentityDependencies } from "./identity/access-credentials.ts";
@@ -89,5 +90,6 @@ export const auth = betterAuth({
   ],
 });
 
+observeAuthSchemaCheck(auth.$context);
 readConsumerJwks=()=>auth.api.getJwks();
 readReservations=async()=>(await auth.$context).internalAdapter;

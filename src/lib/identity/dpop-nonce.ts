@@ -36,7 +36,7 @@ export function createDpopNonceService(registry: CredentialRegistry, environment
           [digest(nonce),p.issuer,p.audience,environment,senderKey]);
         return nonce;
       });
-    } catch (error) { if (error instanceof CredentialError) throw error; throw new CredentialError("identity_unavailable"); }
+    } catch (error) { if (error instanceof CredentialError) throw error; throw new CredentialError("identity_unavailable",{cause:error}); }
   }
   const validate: IdentityDependencies["nonce"]["validate"] = async ({ proof,keyThumbprint,resource,verifiedProof }) => {
     if (!verifiedProof || verifiedProof.jkt!==keyThumbprint || resource!==p.audience || proof.length>16384) throw new CredentialError("invalid_dpop_proof");
@@ -56,7 +56,7 @@ export function createDpopNonceService(registry: CredentialRegistry, environment
             AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()`,
           [digest(nonce as string),p.issuer,p.audience,environment,keyThumbprint]);
           return result.rowCount===1 ? result.rows[0].expires_at.getTime() as number : undefined; });
-      } catch { throw new CredentialError("identity_unavailable"); }
+      } catch(error) { throw new CredentialError("identity_unavailable",{cause:error}); }
     }
     if (!expiresAt) throw new DpopNonceRequired(await issue(keyThumbprint));
     return {nonceDigest:digest(nonce as string),senderKey:keyThumbprint,expiresAt};

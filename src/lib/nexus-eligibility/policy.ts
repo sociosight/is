@@ -38,3 +38,25 @@ export async function isOperationAllowed(tx: PoolClient, principal: { issuer: st
   return (await tx.query(`SELECT 1 FROM nexus_consumer_operations WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND environment=$4 AND operation=$5 AND enabled`,
     [principal.issuer, principal.clientId, principal.audience, principal.environment, operation])).rowCount === 1;
 }
+
+/** Explain a denied result to internal telemetry within the same policy snapshot. */
+export async function explainEligibilityDenial(tx:PoolClient,principal:EligibilityPrincipal,tenantId:string) {
+  const result=await tx.query<{reason:'inactive_application'|'inactive_tenant'|'membership_governance_unavailable'|
+    'missing_membership'|'inactive_membership'|'missing_entitlement'|'inactive_entitlement'|'policy_state_unavailable'}>(`SELECT CASE
+      WHEN a.status IS DISTINCT FROM 'active' THEN 'inactive_application'
+      WHEN t.status IS DISTINCT FROM 'active' THEN 'inactive_tenant'
+      WHEN m.user_id IS NULL THEN 'missing_membership'
+      WHEN m.status IS DISTINCT FROM 'active' THEN 'inactive_membership'
+      WHEN COALESCE(g.active_admin_count,0)=0 THEN 'membership_governance_unavailable'
+      WHEN e.application_id IS NULL THEN 'missing_entitlement'
+      WHEN e.enabled IS NOT TRUE THEN 'inactive_entitlement'
+      ELSE 'policy_state_unavailable' END AS reason
+    FROM (SELECT $1::text AS user_id,$2::uuid AS application_id,$3::uuid AS tenant_id) p
+    LEFT JOIN nexus_applications a ON a.id=p.application_id
+    LEFT JOIN nexus_tenants t ON t.id=p.tenant_id
+    LEFT JOIN nexus_tenant_membership_governance g ON g.tenant_id=t.id
+    LEFT JOIN nexus_tenant_memberships m ON m.tenant_id=t.id AND m.user_id=p.user_id
+    LEFT JOIN nexus_entitlements e ON e.tenant_id=t.id AND e.application_id=a.id`,
+    [principal.userId,principal.applicationId,tenantId]);
+  return result.rows[0].reason;
+}
