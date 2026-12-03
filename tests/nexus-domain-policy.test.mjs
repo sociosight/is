@@ -18,12 +18,12 @@ test('New domain HTTP gate and hostile authority fail before identity/service wo
  assert.equal((await off(new Request(origin))).status,404);
  const on=createDomainDecisionHandler({enabled:()=>true,publicOrigin:origin,trustedOrigin:()=>true,service:denied});
  const req=(extra={},body={admissionContext:'opaque',domainOrigin:domain,operation:'story.read'})=>new Request(origin+'/api/nexus/v1/domain-access-decisions',{method:'POST',headers:{host:'is.example.test',origin:domain,'content-type':'application/json',...extra},body:JSON.stringify(body)});
- for(const h of [{host:'evil.example'},{'x-forwarded-host':'evil.example'},{forwarded:'host=evil.example'}])assert.equal((await on(req(h))).status,401);
+ for(const h of [{host:'evil.example'},{'x-forwarded-host':'evil.example'},{host:'evil.example',forwarded:'host=is.example.test'}])assert.equal((await on(req(h))).status,401);
 });
 test('Domain decision rejects cookie fallback, origin/domain mismatch, forged IDs and unknown fields',async()=>{
  const handler=createDomainDecisionHandler({enabled:()=>true,publicOrigin:origin,trustedOrigin:o=>o===domain,service:denied});
  const req=(extra={},body={admissionContext:'opaque',domainOrigin:domain,operation:'story.read'})=>new Request(origin+'/api/nexus/v1/domain-access-decisions',{method:'POST',headers:{host:'is.example.test',origin:domain,'content-type':'application/json',...extra},body:JSON.stringify(body)});
- assert.equal((await handler(req({cookie:'anything'}))).status,401);
+ assert.equal((await handler(req({cookie:'anything',forwarded:'host=evil.example'}))).status,401);
  assert.equal((await handler(req({'x-tenant-id':'forged'}))).status,400);
  assert.equal((await handler(req({origin:'https://other.example.test'}))).status,403);
  assert.equal((await handler(req({}, {admissionContext:'opaque',domainOrigin:'https://other.example.test',operation:'story.read'}))).status,403);

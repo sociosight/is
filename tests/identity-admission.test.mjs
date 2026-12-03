@@ -16,11 +16,18 @@ test('Admission HTTP: default-off gate precedes identity, transport and service 
   const r=await handler(new Request(origin+'/anything'),id);assert.equal(r.status,404);assert.equal(r.headers.get('cache-control'),'no-store');
  }
 });
-test('Admission HTTP: hostile authority and forwarded metadata never authenticate',async()=>{
+test('Admission HTTP: Forwarded cannot bypass authority or session checks',async()=>{
  const handler=createAdmissionHandler({...deps(denyService),authenticated:async()=>assert.fail('identity invoked')},'choices');
- for(const h of [{host:'evil.example'},{host:'is.example','x-forwarded-proto':'http'},{host:'is.example','x-forwarded-host':'evil.example'},{host:'is.example',forwarded:'host=evil.example'}]) {
+ for(const h of [{host:'evil.example'},{host:'is.example','x-forwarded-proto':'http'},{host:'is.example','x-forwarded-host':'evil.example'},{host:'evil.example',forwarded:'host=is.example'}]) {
   assert.equal((await handler(new Request(origin+'/choices',{headers:h}),id)).status,401);
  }
+ const noSession=createAdmissionHandler({...deps(denyService),authenticated:async headers=>{
+  assert.equal(headers.has('forwarded'),false);
+  return false;
+ }},'choices');
+ const response=await noSession(new Request(origin+'/choices',{headers:{host:'is.example',forwarded:'host=evil.example'}}),id);
+ assert.equal(response.status,401);
+ assert.equal((await response.json()).error,'authentication_required');
 });
 test('Admission HTTP: strict browser Origin, CSRF and actor headers',async()=>{
  const handler=createAdmissionHandler(deps(denyService),'selection');

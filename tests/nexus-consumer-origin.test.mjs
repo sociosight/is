@@ -26,7 +26,7 @@ test('malformed, conflicting, spoofed and downgraded authorities never reach cre
   for(const headers of [{host:'evil.test'},{host:''},{host:'5480-deb13.lan.com:5180, evil.test'},
     {'x-forwarded-host':'evil.test'},{'x-forwarded-host':'5480-deb13.lan.com:5180, evil.test'},
     {'x-forwarded-proto':'http'},{'x-forwarded-proto':'https,http'}, {'x-forwarded-port':'443'},
-    {forwarded:'host=5480-deb13.lan.com:5180;proto=https'}, {host:'evil.test','x-forwarded-host':new URL(publicOrigin).host}]){
+    {host:'evil.test','x-forwarded-host':new URL(publicOrigin).host}]){
     await t.test(JSON.stringify(headers),async()=>{const f=fixture(),res=await f.handler(request(headers));
       assert.equal(res.status,401);assert.equal((await res.json()).error,'invalid_dpop_proof');assert.equal(f.calls.length,0);});
   }
@@ -54,7 +54,8 @@ test('bind alias is opt-in, cookies denied and POST still requires approved Orig
 test('Vercel-style representations identify the exact transport check without logging host values',async()=>{
   const canonical='https://public.example.test';
   const target='/api/nexus/v1/me/tenants';
-  const headers={host:'public.example.test','x-forwarded-host':'public.example.test','x-forwarded-proto':'https','x-forwarded-port':'443'};
+  // The confirmed ingress representation has no X-Forwarded-Port.
+  const headers={host:'public.example.test','x-forwarded-host':'public.example.test','x-forwarded-proto':'https'};
   const cases=[
     {origin:'http://localhost:3000',reason:'transport_url_scheme',scheme:'http',authority:'unrecognized'},
     {origin:'https://localhost:3000',reason:'transport_url_authority',scheme:'https',authority:'unrecognized'},
@@ -62,7 +63,8 @@ test('Vercel-style representations identify the exact transport check without lo
     {origin:canonical,override:{host:'alias.example.test'},reason:'transport_host',field:'host'},
     {origin:canonical,override:{'x-forwarded-host':'public.example.test, alias.example.test'},reason:'transport_forwarded_host',field:'forwardedHost'},
     {origin:canonical,override:{'x-forwarded-proto':'https,http'},reason:'transport_forwarded_proto',field:'forwardedProto'},
-    {origin:canonical,override:{forwarded:'proto=https;host=alias.example.test'},reason:'transport_forwarded'},
+    {origin:canonical,override:{host:'alias.example.test',forwarded:'proto=https;host=public.example.test'},reason:'transport_host',field:'host'},
+    {origin:'https://alias.example.test',override:{forwarded:'proto=https;host=public.example.test'},reason:'transport_url_authority',authority:'unrecognized'},
     {origin:canonical,path:target+'#opaque',reason:'transport_url_fragment'},
   ];
   for(const item of cases){
@@ -76,17 +78,24 @@ test('Vercel-style representations identify the exact transport check without lo
     assert.equal(events[0].reason,item.reason);
     assert.equal(events[0].transport.scheme,item.scheme??'https');
     assert.equal(events[0].transport.authority,item.authority??'public');
+    assert.equal(events[0].transport.forwardedPresent,Boolean(item.override?.forwarded));
     if(item.field)assert.equal(events[0].transport[item.field],'different');
     assert.doesNotMatch(JSON.stringify(events),/example\.test|localhost|opaque|3000/);
     assert.equal(f.calls.length,0);
   }
 
-  const f=fixture(),events=[];
-  const handle=createConsumerHandler({...f.deps,publicOrigin:canonical,transportOrigin:undefined,observe:event=>events.push(event)},'tenants');
-  const res=await handle(new Request(canonical+target,{headers}));
-  assert.equal((await res.json()).error,'invalid_token');
-  assert.equal(f.calls[0].url,canonical+target);
-  assert.equal(events[0].transport,undefined);
+  for(const forwarded of [undefined,'proto=https;host=public.example.test','proto=http;host=alias.example.test, host=other.example.test']){
+    const f=fixture(),events=[];
+    const handle=createConsumerHandler({...f.deps,publicOrigin:canonical,transportOrigin:undefined,observe:event=>events.push(event)},'tenants');
+    const input=new Request(canonical+target,{headers:{...headers,...(forwarded?{forwarded}:{})}});
+    const res=await handle(input);
+    assert.equal((await res.json()).error,'invalid_token');
+    assert.equal(f.calls.length,1);
+    assert.equal(f.calls[0].url,canonical+target);
+    assert.equal(f.calls[0].headers.has('forwarded'),false);
+    assert.equal(input.headers.get('forwarded'),forwarded??null);
+    assert.equal(events[0].transport,undefined);
+  }
 });
 
 test('invalid configured origins emit distinct dependency diagnostics',async()=>{

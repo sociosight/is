@@ -167,7 +167,7 @@ test('pinned proof verifier reports method, URI, timestamp, hash, sender, signat
   await rejected(adapter,beforeReplay,'dpop_replay');
 });
 
-test('the canonical public request reaches the nonce challenge and a fresh proof reaches membership evaluation',async()=>{
+test('managed HTTPS Forwarded metadata is stripped before nonce, membership and replay checks',async()=>{
   const tenantId=randomUUID();
   const membershipUrl=`${audience}/tenants/${tenantId}/membership`;
   const origin=new URL(audience).origin,host=new URL(audience).host;
@@ -185,32 +185,42 @@ test('the canonical public request reaches the nonce challenge and a fresh proof
   }}}});
   const handle=createConsumerHandler({enabled:()=>true,ready:()=>true,publicOrigin:origin,observe:event=>events.push(event),
     trustedMutationOrigin:async()=>true,service:{execute:async req=>{
+      assert.equal(req.url,membershipUrl);
+      assert.equal(req.headers.has('forwarded'),false);
       await withNonce.validateAccessCredential(req,{scopes:[membershipScope]});
       reads++;
       return {membership:{status:'active'}};
     }}},'membership');
-  async function send(claims){
+  async function ingressRequest(claims){
     const signed=await request(access,{htu:membershipUrl,...claims});
     const headers=new Headers(signed.headers);
     headers.set('host',host);
     headers.set('x-forwarded-host',host);
     headers.set('x-forwarded-proto','https');
-    return handle(new Request(membershipUrl,{headers}),{tenantId});
+    headers.set('forwarded','proto=https;host=other.example.test');
+    return new Request(membershipUrl,{headers});
   }
-  const challenge=await send({nonce:undefined});
+  const challenge=await handle(await ingressRequest({nonce:undefined}),{tenantId});
   assert.equal(challenge.status,401);
   assert.equal((await challenge.json()).error,'use_dpop_nonce');
   assert.equal(challenge.headers.get('dpop-nonce'),nonce);
   assert.equal(events[0].reason,'dpop_nonce_required');
   assert.equal(reads,0);
-  const response=await send({nonce});
+  const fresh=await ingressRequest({nonce});
+  const response=await handle(fresh,{tenantId});
   assert.equal(response.status,200);
   assert.equal(reads,1);
-  const wrong=await send({nonce,htu:membershipUrl+'/other'});
-  assert.equal(wrong.status,401);
-  assert.equal(wrong.headers.has('www-authenticate'),true);
-  assert.equal(wrong.headers.has('dpop-nonce'),false);
-  assert.equal(events[2].reason,'dpop_uri');
+  for(const htu of [membershipUrl+'/other','https://other.example.test'+new URL(membershipUrl).pathname]){
+    const wrong=await handle(await ingressRequest({nonce,htu}),{tenantId});
+    assert.equal(wrong.status,401);
+    assert.equal(wrong.headers.has('www-authenticate'),true);
+    assert.equal(wrong.headers.has('dpop-nonce'),false);
+    assert.equal(events.at(-1).reason,'dpop_uri');
+  }
+  const replay=await handle(fresh,{tenantId});
+  assert.equal(replay.status,401);
+  assert.equal((await replay.json()).error,'invalid_dpop_proof');
+  assert.equal(events.at(-1).reason,'dpop_replay');
   assert.equal(reads,1);
 
   const changedPath=canonicalConsumerRequest(new Request(origin+'//other.example.test/path',{headers:{host}}),origin);

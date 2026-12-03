@@ -13,7 +13,7 @@ export interface ConsumerTransportDiagnostic {
 
 type TransportRejectReason = "transport_url_scheme" | "transport_url_authority" | "transport_url_userinfo" |
   "transport_url_fragment" | "transport_host" | "transport_forwarded_host" | "transport_forwarded_proto" |
-  "transport_forwarded_port" | "transport_forwarded";
+  "transport_forwarded_port";
 
 export class ConsumerTransportError extends ConsumerError {
   readonly transport: ConsumerTransportDiagnostic;
@@ -35,10 +35,9 @@ function comparison(value:string|null,expected:string):Comparison {
   return value===null?"missing":value===expected?"match":"different";
 }
 
-/** Direct HTTPS listener only. Next.js may construct Request.url using its bind
- * hostname. An explicitly configured transport origin permits that exact alias;
- * Host must still be the public authority. No proxy metadata selects a URL.
- * The deployment must terminate TLS in Next.js and expose no plain HTTP ingress.
+/** Managed HTTPS ingress may present the configured public URL. A direct HTTPS
+ * listener may also use an explicitly configured bind origin. Host must match
+ * the configured public authority. Proxy headers never select the DPoP URL.
  */
 export function canonicalConsumerRequest(request:Request,publicOrigin:string,transportOrigin?:string):Request {
   const canonical=configuredOrigin(publicOrigin,"public");
@@ -65,11 +64,12 @@ export function canonicalConsumerRequest(request:Request,publicOrigin:string,tra
   if(transport.forwardedHost==="different")deny("transport_forwarded_host");
   if(transport.forwardedProto==="different")deny("transport_forwarded_proto");
   if(transport.forwardedPort==="different")deny("transport_forwarded_port");
-  if(transport.forwardedPresent)deny("transport_forwarded");
   url.protocol=canonical.protocol;
   url.host=canonical.host;
   url.port=canonical.port;
   // Preserve the existing path, query, method and body without resolving the
   // path as a relative URL, which could reinterpret // as an authority.
-  return new Request(url,request);
+  const canonicalRequest=new Request(url,request);
+  canonicalRequest.headers.delete("forwarded");
+  return canonicalRequest;
 }
