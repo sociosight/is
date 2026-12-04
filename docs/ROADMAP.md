@@ -39,18 +39,25 @@ Established platform capabilities include:
 
 **Reference protection:** Record the release tag, corresponding source SHA, production deployment SHA, schema migration ledger, applicable Consumer contract fixtures, and evidence for positive/negative decisions. Use the reference implementation as a regression baseline; do not change it casually while onboarding the next application.
 
+## Issue cleanup — 2026-12-04
+
+- **Closed #5 (completed):** public IS Production Nexus Consumer pilot and owner-accepted IG reference milestone. This is a reference acceptance, not full IG Production operational acceptance.
+- **Closed #4 (superseded):** the previous IS Preview issuer-based IG cutover procedure. IG Production deployment stays independently tracked in [sociosight/ig#4](https://github.com/sociosight/ig/issues/4).
+- **Closed #7 (consolidated):** generic Consumer administration UI delivered; JWKS paste guidance, full browser/negative checks, and unified onboarding experience moved to [#8](https://github.com/sociosight/is/issues/8).
+- **Open #8 (next P0), #6 (legacy-route removal), #3 (configuration cleanup).** Do not reopen duplicate issues merely to perform the remaining work.
+
 ## Delivery order
 
 | Priority | Milestone | Deliverable / acceptance | Tracking |
 | --- | --- | --- | --- |
-| **P0 — Next** | **IS-NEXUS-ONBOARDING#0001A: Unified Application Setup** | One guided application/client setup; provision a complete **disabled** Consumer client with JWKS, resource, scopes and approved operations; one separate operator review/activation makes only approved grants effective. No separate manual resource/operation/grant clicks. Existing IG client retains ID and access. | [#8](https://github.com/sociosight/is/issues/8), [#7](https://github.com/sociosight/is/issues/7) |
+| **P0 — Next** | **IS-NEXUS-ONBOARDING#0001A: Unified Application Setup** | One guided application/client setup; provision a complete **disabled** Consumer client with JWKS, resource, scopes and approved operations; one separate operator review/activation makes only approved grants effective. No separate manual resource/operation/grant clicks. Existing IG client retains ID and access. | [#8](https://github.com/sociosight/is/issues/8) (absorbs #7 follow-ups) |
 | **P0** | **IS-NEXUS-ONBOARDING#0001B: Unified Tenant Provisioning** | One guided tenant creation/reuse with canonical UUID, initial verified owner or governed invitation, membership governance, selected registered application access and audit. **No tenant JWKS**; no ownerless active tenants. | [#8](https://github.com/sociosight/is/issues/8) |
 | **P0** | **CastleWorld Studio / SandcastleV2 Consumer adoption** | Integrate the Studio with existing IS login and generic Nexus Consumer contracts, establish the Studio Prime tenant and application entitlement, then verify tenant allow/deny, revocation and local resource isolation. Do **not** add `/consumer/sandcastle` as a new special backend. | [#6](https://github.com/sociosight/is/issues/6) |
 | **P0/P1** | **Harden IG operational cutover** | Freeze the verified reference contract; confirm tenant mapping, protected HTTP routes, consequential worker boundaries, revocation/outage denial and compatibility or explicit retirement plan for legacy service/editor callers. | [IG integration handoff](https://github.com/sociosight/ig/issues/4) |
 | **P1** | **IS Governance improvements** | Complete shared operator/global-admin safeguards, governed tenant administration and delegation, invitations, last-admin recovery and role/authorization separation without recreating tenancy inside applications. | Follow-on issue/specification |
 | **P1** | **Axtor adoption** | Register Axtor as another Nexus consumer with its own client/environment contract and explicit tenant eligibility; Axtor retains runtime agent-action authorization. | Follow-on issue/specification |
 | **P2 — After initial live adoption** | **Configuration and rollout cleanup** | Inventory and consolidate overlapping environment flags; target one high-level `NEXUS_ENABLED` deployment switch, retaining separate role-based operator permissions, approvals, credential revocation and fail-closed guards. Eliminate obsolete rollout-only variables and document environment profiles. | [#3](https://github.com/sociosight/is/issues/3) |
-| **P2** | **Administrative UX polish** | Make the public JWKS input explain `{"keys":[...]}` and exclude exported `rfc7638_sha256` siblings or private `d`; keep strict validation rather than broadening the parser unnecessarily. | [#7](https://github.com/sociosight/is/issues/7) |
+| **P2** | **Administrative UX polish** | Make the public JWKS input explain `{"keys":[...]}` and exclude exported `rfc7638_sha256` siblings or private `d`; keep strict validation rather than broadening the parser unnecessarily. | [#8](https://github.com/sociosight/is/issues/8) (from closed #7) |
 
 ## Unified onboarding contract
 
@@ -107,7 +114,7 @@ Use one shared Nexus API and registry-driven provisioning contract for new appli
 ## Tracking
 
 - [#8 — Unified Nexus onboarding](https://github.com/sociosight/is/issues/8)
-- [#7 — Generic Consumer administration UX and JWKS guidance](https://github.com/sociosight/is/issues/7)
+- [#7 — Generic Consumer UI baseline (closed; remaining guidance transferred to #8)](https://github.com/sociosight/is/issues/7)
 - [#6 — Remove IG-specific provisioning assumptions before Studio adoption](https://github.com/sociosight/is/issues/6)
 - [#3 — Post-launch configuration/flag consolidation](https://github.com/sociosight/is/issues/3)
 - [IG reference pilot and handoff](https://github.com/sociosight/ig/issues/4)
