@@ -3,14 +3,18 @@ import type { Pool, PoolClient } from "pg";
 import { createAuthMiddleware, APIError, getSessionFromCtx } from "better-auth/api";
 import { createDpopReplayStore } from "better-auth/oauth2";
 import { createCredentialRegistry, digest, LifecycleError } from "./credential-registry.ts";
-import type { Issuance, GrantEvidence, RegistryOptions } from "./credential-registry.ts";
+import type { AuthorizationPhase, AuthorizationRetry, Issuance, GrantEvidence, RegistryOptions } from "./credential-registry.ts";
 import { createIdentityCredentialAdapter, CredentialError } from "./access-credentials.ts";
 import type { CredentialPolicy, IdentityDependencies, NonceReceipt, VerifiedHumanCredential } from "./access-credentials.ts";
 import { createDpopNonceService } from "./dpop-nonce.ts";
 import { createProviderIssuanceIntegration } from "./provider-issuance.ts";
 import { inCredentialAdministration } from "./administration.ts";
-export type SnapshotWork<T> = (tx:PoolClient,human:VerifiedHumanCredential,at:Date,deadline:Date)=>Promise<T>;
-export interface ConsumerIdentity { run<T>(request:Request,scopes:string[],work:SnapshotWork<T>):Promise<T> }
+
+export type SnapshotWork<T> = (tx:PoolClient,human:VerifiedHumanCredential,at:Date,deadline:Date,
+  phase?:(phase:AuthorizationPhase)=>void)=>Promise<T>;
+export interface ConsumerIdentity {
+  run<T>(request:Request,scopes:string[],work:SnapshotWork<T>,retrySnapshot?:{observe?:(retry:AuthorizationRetry)=>void}):Promise<T>;
+}
 
 export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOptions & {
   jwksFetch:IdentityDependencies["jwksFetch"];
@@ -186,7 +190,7 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
         AND c."tokenEndpointAuthMethod"='private_key_jwt'`,[p.issuer,r.tokenId,d,r.clientId,r.sessionId]);
     return code.rowCount===1?state:null;
   }
-  const boundary:ConsumerIdentity={async run(request,scopes,work){
+  const boundary:ConsumerIdentity={async run(request,scopes,work,retrySnapshot){
     let receipt:NonceReceipt|undefined,tokenDigest="";
     const adapter=createIdentityCredentialAdapter(p,{jwksFetch:options.jwksFetch,
       replayStore:createDpopReplayStore(await options.reservations()),
@@ -195,17 +199,21 @@ export function createConsumerIdentityIntegration(pool:Pool, options:RegistryOpt
       readCurrentState:async(r,d,n)=>{tokenDigest=d;receipt=n;return registry.transaction(tx=>profileState(tx,r,d,n));}});
     const human=await adapter.validateAccessCredential(request,{scopes});
     let snapshotAt=0,expiry=0;
+    let phase:AuthorizationPhase="credential_snapshot";
+    // The proof was already reserved by the adapter. Retry only the database snapshot.
     const value=await registry.transaction(async tx=>{
+      phase="credential_snapshot";
       const at=(await tx.query("SELECT clock_timestamp() AS at")).rows[0].at as Date;
       snapshotAt=at.getTime();
       const state=await profileState(tx,human,tokenDigest,receipt);
       if(!state || state.subjectMappings[0]?.userId!==human.userId || state.applicationId!==human.applicationId) throw new LifecycleError("invalid_token");
       const deadline=new Date(Math.min(at.getTime()+5000,human.expiresAt*1000,receipt?.expiresAt??Infinity));
       expiry=deadline.getTime();
-      const result=await work(tx,human,at,deadline);
+      phase="policy_snapshot";
+      const result=await work(tx,human,at,deadline,next=>{phase=next;});
       if(Date.now()>=deadline.getTime() || Date.now()-at.getTime()>=2000) throw new CredentialError("identity_unavailable");
       return result;
-    });
+    },retrySnapshot?{...retrySnapshot,phase:()=>phase}:undefined);
     if(Date.now()-snapshotAt>=2000||Date.now()>=expiry)throw new CredentialError("identity_unavailable");
     return value;
   }};

@@ -1,5 +1,6 @@
 import { IdentityOperationError } from "./operation-error.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import { CredentialError } from "./access-credentials.ts";
 import type { CredentialPolicy, CredentialReference, HumanState, NonceReceipt } from "./access-credentials.ts";
@@ -28,6 +29,18 @@ export interface RegistryOptions {
   validateIssuance?: (tx: PoolClient, issuance: Issuance, grant: GrantEvidence) => Promise<void>;
   authorize: (tx: PoolClient, actor: LifecycleActor, action: string, target: string) => Promise<boolean>;
 }
+export type AuthorizationPhase = "credential_snapshot" | "policy_snapshot" | "rate_limit" | "policy_commit_fence" | "audit" | "commit";
+export interface AuthorizationRetry {
+  status: "attempted" | "succeeded" | "exhausted" | "failed";
+  attempts: number;
+  failedAt: AuthorizationPhase;
+}
+interface SnapshotRetryOptions {
+  phase: () => AuthorizationPhase;
+  observe?: (retry: AuthorizationRetry) => void;
+}
+const transactionBudgetMs = 2000;
+const maxSnapshotAttempts = 4;
 const present = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= 2048;
 const epochKeys = (i: Issuance, userId: string): [EpochKind, string][] => [
   ["client", i.reference.clientId], ["session", i.reference.sessionId], ["user", userId],
@@ -45,23 +58,88 @@ export function createCredentialRegistry(pool: Pool, options: RegistryOptions) {
   function samePolicy(r: CredentialReference) {
     if (r.issuer !== policy.issuer || r.audience !== policy.audience || !(options.registryEnvironments ?? [policy.environment]).includes(r.environment)) throw new LifecycleError("invalid_token");
   }
-  async function transaction<T>(fn: (tx: PoolClient) => Promise<T>): Promise<T> {
+  async function transaction<T>(fn: (tx: PoolClient) => Promise<T>, snapshotRetry?: SnapshotRetryOptions): Promise<T> {
     enabled();
-    let tx: PoolClient;
-    try { tx = await pool.connect(); } catch(error) { throw new LifecycleError("identity_unavailable",error); }
-    const start = Date.now();
+    let deadline = performance.now() + transactionBudgetMs;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let retry: AuthorizationRetry | undefined;
+    let serializationError: unknown;
+    const checkDeadline = () => {
+      if (performance.now() >= deadline) throw new LifecycleError("identity_unavailable", serializationError);
+    };
+    const report = () => {
+      if (retry) {
+        try { snapshotRetry?.observe?.({...retry}); } catch { /* Diagnostics cannot change authorization. */ }
+      }
+    };
+    async function run() {
+      let tx: PoolClient;
+      try { tx = await pool.connect(); } catch (error) { throw new LifecycleError("identity_unavailable", error); }
+      if (!snapshotRetry) deadline = performance.now() + transactionBudgetMs;
+      let discard = false;
+      try {
+        for (let attempt = 1; ; attempt++) {
+          checkDeadline();
+          if (retry) {
+            retry.attempts = attempt;
+            report();
+          }
+          let committing = false;
+          try {
+            await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+            await tx.query("SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='1000ms'; SET LOCAL idle_in_transaction_session_timeout='2000ms'");
+            checkDeadline();
+            const result = await fn(tx);
+            checkDeadline();
+            committing = true;
+            const commit = await tx.query("COMMIT");
+            if (commit.command !== "COMMIT") throw new LifecycleError("identity_unavailable");
+            if (snapshotRetry) checkDeadline();
+            if (retry) {
+              retry.status = "succeeded";
+              report();
+            }
+            return result;
+          } catch (error) {
+            await tx.query("ROLLBACK").catch(() => { discard = true; });
+            if (snapshotRetry && error && typeof error === "object" && "code" in error && error.code === "40001") {
+              serializationError = error;
+              const backoff = attempt * 10 + Math.random() * 10;
+              const canRetry = !discard && attempt < maxSnapshotAttempts && performance.now() + backoff < deadline;
+              retry = {status: canRetry ? "attempted" : "exhausted", attempts: attempt,
+                failedAt: committing ? "commit" : snapshotRetry.phase()};
+              if (canRetry) {
+                await delay(backoff);
+                continue;
+              }
+              report();
+            }
+            if (error instanceof LifecycleError || error instanceof IdentityOperationError || error instanceof CredentialError) throw error;
+            throw new LifecycleError("identity_unavailable", error);
+          }
+        }
+      } finally {
+        tx.release(discard);
+      }
+    }
     try {
-      await tx.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-      await tx.query("SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='1000ms'; SET LOCAL idle_in_transaction_session_timeout='2000ms'");
-      const result = await fn(tx);
-      if (Date.now() - start >= 2000) throw new LifecycleError("identity_unavailable");
-      await tx.query("COMMIT");
-      return result;
+      if (!snapshotRetry) return await run();
+      const expired = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => {
+          deadline = performance.now();
+          reject(new LifecycleError("identity_unavailable", serializationError));
+        }, transactionBudgetMs);
+      });
+      return await Promise.race([run(), expired]);
     } catch (error) {
-      await tx.query("ROLLBACK").catch(() => undefined);
-      if (error instanceof LifecycleError || error instanceof IdentityOperationError || error instanceof CredentialError) throw error;
-      throw new LifecycleError("identity_unavailable",error);
-    } finally { tx.release(); }
+      if (retry?.status === "attempted") {
+        retry.status = performance.now() >= deadline ? "exhausted" : "failed";
+        report();
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
   async function lock(tx: PoolClient, write = false) {
     const result = write

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { jwt, testUtils } from 'better-auth/plugins';
 import { oauthProvider } from '@better-auth/oauth-provider';
@@ -10,6 +10,7 @@ import { createDisabledOAuthClient } from '../../src/lib/identity/atomic-client-
 import { readConsumerAdministration } from '../../src/lib/identity/administration-read.ts';
 import { createConsumerIdentityIntegration } from '../../src/lib/identity/consumer-integration.ts';
 import { createConsumerService } from '../../src/lib/nexus-consumer/service.ts';
+import { createConsumerHandler } from '../../src/lib/nexus-consumer/http.ts';
 
 export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:base,proof,jkt,legacyClient}) {
   const policy={...base,environment:'production'};
@@ -50,7 +51,7 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
   const command=(action,environment,fields={})=>({action,environment,requestId:randomUUID(),reason:'Synthetic generic administration',confirmed:true,...fields});
   const register=environment=>command('provision',environment,{applicationId,name:`Synthetic ${environment}`,
     origin:`https://${environment}.consumer.example.test`,callback:`https://${environment}.consumer.example.test/oauth/callback`,jwks,
-    scopes:['nexus:access:evaluate'],operations:[operation]});
+    scopes:['nexus:access:evaluate','nexus:membership:self'],operations:[operation]});
   await pool.query("INSERT INTO nexus_applications(id,app_key,name) VALUES($1,'generic-fixture','Generic fixture')",[applicationId]);
   const oidcBefore=(await pool.query('SELECT * FROM "oauthClient" WHERE "clientId"=$1',[legacyClient.client_id])).rows[0];
   const sessionUser=await ctx.test.saveUser(ctx.test.createUser({email:'generic-denied@example.test',emailVerified:true}));
@@ -130,7 +131,7 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
     assert.ok(response.status<400,text);
     return new URL(response.headers.get('location')??JSON.parse(text).url,origin);
   }
-  await t.test('staging uses consent and DPoP on Production with exact Origin, tenant denial and revocation',async()=>{
+  await t.test('staging uses consent and DPoP on Production with exact Origin, tenant denial and revocation',async stagingTest=>{
     assert.equal((await authorize()).status,403);
     await assert.rejects(admin.execute(command('enable','production',{clientId:stagingClient}),principal),error=>error.code==='unknown_binding');
     await admin.execute(command('enable','staging',{clientId:stagingClient}),principal);
@@ -177,7 +178,167 @@ export async function runGenericConsumerAdministrationTests(t,{pool,user,policy:
     await pool.query('INSERT INTO nexus_entitlements(tenant_id,application_id,updated_by) VALUES($1,$2,$3)',[tenantId,applicationId,user.id]);
     assert.equal((await decision(staging.origin,nonce)).allowed,true);
     assert.equal((await decision(staging.origin,nonce,'synthetic.tenant.review')).allowed,false);
-    assert.equal(denialReason,'missing_operation_grant');
+    assert.equal(denialReason,'operation_grant_disabled');
+    const additional='synthetic.tenant.export';
+    assert.equal((await decision(staging.origin,nonce,additional)).allowed,false);
+    assert.equal(denialReason,'operation_not_registered');
+    await admin.execute(command('register_operation','staging',{applicationId,operation:additional}),principal);
+    assert.equal((await decision(staging.origin,nonce,additional)).allowed,false);
+    assert.equal(denialReason,'operation_not_assigned');
+    // A stale binding in the wrong environment confers no grant on this credential.
+    const wrongEnvironment=[issuer,stagingClient,audience,'development'];
+    await pool.query(`INSERT INTO identity_credential_bindings(issuer,client_id,audience,environment,application_id,scopes)
+      VALUES($1,$2,$3,$4,$5,$6)`,[...wrongEnvironment,applicationId,staging.scopes]);
+    try {
+      await pool.query(`INSERT INTO nexus_consumer_operations(issuer,client_id,audience,environment,operation,enabled)
+        VALUES($1,$2,$3,$4,$5,true)`,[...wrongEnvironment,additional]);
+      assert.equal((await decision(staging.origin,nonce,additional)).allowed,false);
+      assert.equal(denialReason,'operation_grant_environment_mismatch');
+    } finally {
+      await pool.query(`DELETE FROM nexus_consumer_operations WHERE (issuer,client_id,audience,environment)=($1,$2,$3,$4)`,wrongEnvironment);
+      await pool.query(`DELETE FROM identity_credential_bindings WHERE (issuer,client_id,audience,environment)=($1,$2,$3,$4)`,wrongEnvironment);
+    }
+    await admin.execute(command('set_operation_grant','staging',{clientId:stagingClient,operation:additional,enabled:true}),principal);
+    const granted=(await readConsumerAdministration(pool,policy,user.id,{clientId:stagingClient})).clients[0];
+    assert.equal(granted.effective_state,'enabled');
+    assert.deepEqual(granted.operation_grants.find(row=>row.operation===additional),{operation:additional,enabled:true});
+    assert.equal((await decision(staging.origin,nonce,additional)).allowed,true);
+    if(productionClient){
+      const other=(await readConsumerAdministration(pool,policy,user.id,{clientId:productionClient})).clients[0];
+      assert.ok(!other.operation_grants.some(row=>row.operation===additional));
+    }
+    await admin.execute(command('set_operation_grant','staging',{clientId:stagingClient,operation:additional,enabled:false}),principal);
+    assert.equal((await decision(staging.origin,nonce,additional)).allowed,false);
+    assert.equal(denialReason,'operation_grant_disabled');
+
+    await stagingTest.test('three concurrent requests share a caller budget and commit each audit once',async()=>{
+      const events=[];
+      const membershipUrl=audience+`/tenants/${tenantId}/membership`;
+      const decisionBody=JSON.stringify({tenantId,applicationId,operation});
+      const makeRequest=async (endpoint,nonceValue,method='POST')=>new Request(endpoint,{method,headers:{
+        host:new URL(audience).host,Origin:staging.origin,'content-type':'application/json',
+        Authorization:`DPoP ${token.access_token}`,DPoP:await proof(token.access_token,endpoint,method,{nonce:nonceValue}),
+      },...(method==='POST'?{body:decisionBody}:{})});
+      const makeHandler=(endpoint,boundary=integration.boundary)=>createConsumerHandler({
+        enabled:()=>true,ready:()=>true,publicOrigin:new URL(audience).origin,
+        service:createConsumerService(boundary,new Set()),observe:event=>events.push(event),
+        trustedMutationOrigin:async request=>request.headers.get('origin')===staging.origin,
+      },endpoint);
+      const membership=makeHandler('membership');
+      const challenge=await membership(await makeRequest(membershipUrl,undefined,'GET'),{tenantId});
+      assert.equal(challenge.status,401);
+      assert.equal((await challenge.json()).error,'use_dpop_nonce');
+      const nonceValue=challenge.headers.get('dpop-nonce');
+      assert.ok(nonceValue);
+
+      const budget=createHash('sha256').update(JSON.stringify([issuer,stagingClient,user.id])).digest('hex');
+      async function fixtureQuery(sql,params) {
+        const tx=await pool.connect();
+        let discard=false;
+        try {
+          await tx.query('BEGIN');
+          await tx.query("SET LOCAL lock_timeout='1000ms'; SET LOCAL statement_timeout='1500ms'");
+          const result=await tx.query(sql,params);
+          await tx.query('COMMIT');
+          return result;
+        } catch(error) {
+          await tx.query('ROLLBACK').catch(()=>{discard=true;});
+          throw error;
+        } finally {
+          tx.release(discard);
+        }
+      }
+      async function resetBudget() {
+        const result=await fixtureQuery('UPDATE nexus_consumer_rate_limits SET attempts=0,window_start=clock_timestamp() WHERE budget_key=$1',[budget]);
+        assert.equal(result.rowCount,1,'Expected an existing rate-limit row for the fixture caller');
+      }
+      async function verifyWrites(responses,attempts) {
+        const requestIds=responses.map(response=>response.headers.get('x-request-id'));
+        const audit=await fixtureQuery(`SELECT request_id,count(*)::int AS count FROM nexus_consumer_audit
+          WHERE request_id=ANY($1::uuid[]) GROUP BY request_id`,[requestIds]);
+        assert.equal(audit.rowCount,attempts);
+        assert.ok(audit.rows.every(row=>row.count===1));
+        assert.equal((await fixtureQuery('SELECT attempts FROM nexus_consumer_rate_limits WHERE budget_key=$1',[budget])).rows[0].attempts,attempts);
+      }
+      await resetBudget();
+      const requests=await Promise.all([
+        makeRequest(membershipUrl,nonceValue,'GET'),makeRequest(url,nonceValue),makeRequest(url,nonceValue),
+      ]);
+      const replayHeaders=new Headers(requests[1].headers);
+      const {promise:checkpoint,resolve:release}=Promise.withResolvers();
+      let firstArrivals=0,snapshotAttempts=0;
+      // All three first attempts acquire their snapshots before any rate-limit upsert.
+      const synchronized={run(request,scopes,work,retry){
+        let firstAttempt=true;
+        return integration.boundary.run(request,scopes,async(...args)=>{
+          snapshotAttempts++;
+          if(firstAttempt){
+            firstAttempt=false;
+            if(++firstArrivals===requests.length)release(true);
+            assert.equal(await checkpoint,true,'Concurrent snapshot checkpoint closed early');
+          }
+          return work(...args);
+        },retry);
+      }};
+      const decideConcurrently=makeHandler('decision',synchronized);
+      const readMembershipConcurrently=makeHandler('membership',synchronized);
+      const barrier=setTimeout(()=>release(false),750);
+      let settled,responseDeadline;
+      try {
+        const pending=[readMembershipConcurrently(requests[0],{tenantId}),decideConcurrently(requests[1]),decideConcurrently(requests[2])];
+        // Any early HTTP failure opens the checkpoint for the transactions still waiting.
+        settled=await Promise.race([
+          Promise.allSettled(pending.map(response=>response.finally(()=>release(false)))),
+          new Promise(resolve=>{responseDeadline=setTimeout(()=>resolve(null),5000);}),
+        ]);
+      } finally {
+        clearTimeout(barrier);
+        clearTimeout(responseDeadline);
+        release(false);
+      }
+      assert.equal(await checkpoint,true,`Expected three first snapshots before the checkpoint closed. Reached ${firstArrivals}. ${JSON.stringify(events)}`);
+      assert.ok(settled,`Concurrent authorization requests did not settle within five seconds. ${JSON.stringify(events)}`);
+      const responses=settled.map(result=>{
+        if(result.status==='rejected')throw new Error('Concurrent authorization request rejected',{cause:result.reason});
+        return result.value;
+      });
+      assert.deepEqual(responses.map(response=>response.status),[200,200,200],JSON.stringify(events));
+      assert.ok(snapshotAttempts>requests.length,'Expected at least one serialization retry');
+      const [member,...decisions]=await Promise.all(responses.map(response=>response.json()));
+      assert.equal(member.membership.status,'active');
+      assert.ok(decisions.every(value=>value.allowed&&Date.parse(value.validUntil)-Date.parse(value.evaluatedAt)<=5000));
+      assert.ok(events.filter(event=>event.serializationRetry?.status==='succeeded'&&event.serializationRetry.failedAt==='rate_limit').length>=2);
+      const decide=makeHandler('decision');
+      const replay=new Request(url,{method:'POST',headers:replayHeaders,body:decisionBody});
+      assert.equal((await decide(replay)).status,401);
+      await verifyWrites(responses,3);
+
+      // Force an abort at COMMIT, after both transactional writes have been staged.
+      await fixtureQuery(`CREATE SEQUENCE synthetic_commit_attempt;
+        CREATE FUNCTION synthetic_commit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF nextval('synthetic_commit_attempt') <> 2 THEN RAISE EXCEPTION 'synthetic conflict' USING ERRCODE='40001'; END IF;
+          RETURN NEW;
+        END $$;
+        CREATE CONSTRAINT TRIGGER synthetic_commit_failure AFTER INSERT ON nexus_consumer_audit
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION synthetic_commit_failure()`);
+      try {
+        await resetBudget();
+        const recovered=await decide(await makeRequest(url,nonceValue));
+        assert.equal(recovered.status,200);
+        assert.equal((await recovered.json()).allowed,true);
+        assert.deepEqual(events.at(-1).serializationRetry,{status:'succeeded',attempts:2,failedAt:'commit'});
+        const failed=await decide(await makeRequest(url,nonceValue));
+        assert.equal(failed.status,503);
+        assert.equal((await failed.json()).error,'dependency_unavailable');
+        assert.equal(events.at(-1).reason,'serialization_failure');
+        assert.deepEqual(events.at(-1).serializationRetry,{status:'exhausted',attempts:4,failedAt:'commit'});
+        await verifyWrites([recovered,failed],1);
+      } finally {
+        await fixtureQuery(`DROP TRIGGER synthetic_commit_failure ON nexus_consumer_audit;
+          DROP FUNCTION synthetic_commit_failure(); DROP SEQUENCE synthetic_commit_attempt`);
+      }
+    });
     await admin.execute(command('disable','staging',{clientId:stagingClient}),principal);
     await assert.rejects(decision(staging.origin,nonce),error=>error.code==='invalid_token');
     assert.equal((await authorize()).status,403);

@@ -39,6 +39,23 @@ export async function isOperationAllowed(tx: PoolClient, principal: { issuer: st
     [principal.issuer, principal.clientId, principal.audience, principal.environment, operation])).rowCount === 1;
 }
 
+/** Only explains a denied lookup. Legacy grants use the same exact lookup as before. */
+export async function explainOperationGrantDenial(tx: PoolClient,
+  principal: EligibilityPrincipal & {issuer:string;clientId:string;audience:string;environment:string}, operation: string) {
+  const {issuer,clientId,audience,environment,applicationId}=principal;
+  const grant=(await tx.query<{reason:string}>(`SELECT CASE WHEN environment=$4 THEN 'operation_grant_disabled'
+    ELSE 'operation_grant_environment_mismatch' END AS reason
+    FROM nexus_consumer_operations WHERE issuer=$1 AND client_id=$2 AND audience=$3 AND operation=$5
+    ORDER BY (environment=$4) DESC LIMIT 1`,[issuer,clientId,audience,environment,operation])).rows[0];
+  if(grant) return grant.reason;
+  if(!(await tx.query("SELECT has_table_privilege(to_regclass('nexus_consumer_application_operations'),'SELECT') AS available")).rows[0].available) {
+    return "missing_operation_grant";
+  }
+  const catalog=await tx.query(`SELECT 1 FROM nexus_consumer_application_operations
+    WHERE application_id=$1 AND environment=$2 AND operation=$3`,[applicationId,environment,operation]);
+  return catalog.rowCount===1 ? "operation_not_assigned" : "operation_not_registered";
+}
+
 /** Explain a denied result to internal telemetry within the same policy snapshot. */
 export async function explainEligibilityDenial(tx:PoolClient,principal:EligibilityPrincipal,tenantId:string) {
   const result=await tx.query<{reason:'inactive_application'|'inactive_tenant'|'membership_governance_unavailable'|

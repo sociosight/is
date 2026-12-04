@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { databaseFailure } from "../database-diagnostics.ts";
 import { CredentialError } from "../identity/access-credentials.ts";
 import { LifecycleError } from "../identity/credential-registry.ts";
+import type { AuthorizationRetry } from "../identity/credential-registry.ts";
 import { nonceChallenge } from "../identity/dpop-nonce.ts";
 import { ConsumerError, uuid } from "./service.ts";
 import type { ConsumerOperation, ConsumerInput, createConsumerService } from "./service.ts";
@@ -11,6 +12,7 @@ export interface ConsumerDiagnostic {
   event:'nexus_consumer_authorization'; endpoint:ConsumerOperation; requestId:string;
   status:number; durationMs:number; outcome:'allowed'|'denied'|'error'|'read';
   reason?:string; decisionId?:string; databaseCode?:string; transport?:ConsumerTransportDiagnostic;
+  serializationRetry?:AuthorizationRetry;
 }
 export interface HandlerDependencies {
   now?:()=>number;
@@ -24,6 +26,7 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
     const requestId=randomUUID();
     const started=performance.now();
     let reason:string|undefined,databaseCode:string|undefined,transport:ConsumerTransportDiagnostic|undefined;
+    let serializationRetry:AuthorizationRetry|undefined;
     const observeDenial=deps.observe?(value:string)=>{reason=value;}:undefined;
     const respond=(body:unknown,status=200,extra:HeadersInit={})=>{
       if(deps.observe){
@@ -31,7 +34,8 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
         const outcome=status>=500?'error':status>=400||decision.allowed===false?'denied':decision.allowed===true?'allowed':'read';
         const diagnostic:ConsumerDiagnostic={event:'nexus_consumer_authorization',endpoint:op,requestId,status,
           durationMs:Math.round(performance.now()-started),outcome,...(reason?{reason}:{}),
-          ...(decision.decisionId&&uuid(decision.decisionId)?{decisionId:decision.decisionId}:{}),...(databaseCode?{databaseCode}:{}),...(transport?{transport}:{})};
+          ...(decision.decisionId&&uuid(decision.decisionId)?{decisionId:decision.decisionId}:{}),...(databaseCode?{databaseCode}:{}),
+          ...(transport?{transport}:{}),...(serializationRetry?{serializationRetry}:{})};
         try { deps.observe(diagnostic); } catch { /* Telemetry cannot change the response. */ }
       }
       return Response.json(body,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Request-ID":requestId,...extra}});
@@ -68,7 +72,8 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
         if(!uuid(params.tenantId)|| (op==="entitlements"&&!uuid(params.applicationId)))throw new ConsumerError(400,"invalid_request");
         input.tenantId=params.tenantId;input.applicationId=params.applicationId;
       }
-      const value=await deps.service.execute(request,op,input,requestId,observeDenial);
+      const value=await deps.service.execute(request,op,input,requestId,observeDenial,
+        deps.observe?retry=>{serializationRetry=retry;}:undefined);
       if("unavailable" in value)return error(404,"resource_not_available",{},reason??"access_decision_denied");
       if("validUntil" in value && Date.parse(value.validUntil!)<=(deps.now?.()??Date.now()))return error(503,"dependency_unavailable");
       if("allowed" in value&&value.allowed===false)reason??="access_decision_denied";
@@ -80,9 +85,10 @@ export function createConsumerHandler(deps:HandlerDependencies,op:ConsumerOperat
       if(e instanceof LifecycleError && e.code==="invalid_token")return error(401,"invalid_token",{"WWW-Authenticate":'DPoP error="invalid_token", algs="ES256"'});
       const database=databaseFailure(e);
       databaseCode=database?.databaseCode;
+      const databaseReason=databaseCode==="40001"?"serialization_failure":database?.reason;
       if(e instanceof CredentialError){const status=e.code==="identity_unavailable"?503:e.code==="insufficient_scope"?403:401;
-        return error(status,status===503?"dependency_unavailable":e.code,status===401?{"WWW-Authenticate":`DPoP error="${e.code}", algs="ES256"`}:{},e.diagnostic??database?.reason??e.code);}
-      return error(503,"dependency_unavailable",{},database?.reason??"dependency_unavailable");
+        return error(status,status===503?"dependency_unavailable":e.code,status===401?{"WWW-Authenticate":`DPoP error="${e.code}", algs="ES256"`}:{},e.diagnostic??databaseReason??e.code);}
+      return error(503,"dependency_unavailable",{},databaseReason??"dependency_unavailable");
     }
   };
 }

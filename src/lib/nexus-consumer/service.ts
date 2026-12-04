@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import type { ConsumerIdentity } from "../identity/consumer-integration.ts";
+import type { AuthorizationRetry } from "../identity/credential-registry.ts";
 import { IdentityOperationError } from "../identity/operation-error.ts";
-import { explainEligibilityDenial, readPolicyState, listEffectiveTenants, readEffectiveContext, isOperationAllowed } from "../nexus-eligibility/policy.ts";
+import { explainEligibilityDenial, explainOperationGrantDenial, readPolicyState, listEffectiveTenants, readEffectiveContext, isOperationAllowed } from "../nexus-eligibility/policy.ts";
 export class ConsumerError extends IdentityOperationError {
   readonly code:string;
   readonly diagnostic?:string;
@@ -17,8 +18,11 @@ const membership=(row:{role:string;membership_version:string})=>{
   return {role:row.role,status:"active",version:Number(row.membership_version)};
 };
 export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:ReadonlySet<string>){
-  return {async execute(request:Request,op:ConsumerOperation,input:ConsumerInput,requestId:string,observeDenial?:(reason:string)=>void){
-    const value=await identity.run(request,[scopeFor[op]],async(tx,human,at,deadline)=>{
+  return {async execute(request:Request,op:ConsumerOperation,input:ConsumerInput,requestId:string,
+    observeDenial?:(reason:string)=>void,observeRetry?:(retry:AuthorizationRetry)=>void){
+    let denial:string|undefined;
+    const value=await identity.run(request,[scopeFor[op]],async(tx,human,at,deadline,phase)=>{
+      denial=undefined;
       const origin=request.headers.get('origin');
       if(legacyOrigins && origin!==null){
         const link=(await tx.query(`SELECT to_jsonb(l)->>'consumer_origin' AS origin
@@ -33,12 +37,15 @@ export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:R
       if(!revision||!epoch)throw new ConsumerError(503,"dependency_unavailable","policy_state_unavailable");
       // Authenticated, persistent per-caller budget shared by every instance.
       const budget=hash(JSON.stringify([human.issuer,human.clientId,human.userId]));
+      phase?.("rate_limit");
       const attempts=await tx.query(`INSERT INTO nexus_consumer_rate_limits(budget_key,window_start,attempts) VALUES($1,clock_timestamp(),1)
         ON CONFLICT(budget_key) DO UPDATE SET attempts=CASE WHEN nexus_consumer_rate_limits.window_start < clock_timestamp()-interval '1 minute' THEN 1 ELSE nexus_consumer_rate_limits.attempts+1 END,
         window_start=CASE WHEN nexus_consumer_rate_limits.window_start < clock_timestamp()-interval '1 minute' THEN clock_timestamp() ELSE nexus_consumer_rate_limits.window_start END RETURNING attempts`,[budget]);
       if(attempts.rows[0].attempts>120) return {failure:{status:429,code:"rate_limited"}};
+      phase?.("policy_snapshot");
       const actor={kind:"human",issuer:human.issuer,subject:human.subject};
       const audit=async(outcome:string,operation:string,context:unknown,id=randomUUID())=>{
+        phase?.("audit");
         await tx.query(`INSERT INTO nexus_consumer_audit(decision_id,request_id,user_id,client_id,application_id,outcome,operation,context_digest,evaluated_at,valid_until)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,requestId,human.userId,human.clientId,human.applicationId,outcome,operation,hash(JSON.stringify(context)),at,deadline]);
         return id;
@@ -73,25 +80,34 @@ export function createConsumerService(identity:ConsumerIdentity,legacyOrigins?:R
       const row=sameApp?await readEffectiveContext(tx,human,input.tenantId!):null;
       if(op==="decision"){
         const grant=await isOperationAllowed(tx,human,input.operation!);
-        const id=await audit(row&&grant?"allow":"deny",input.operation!,[input.tenantId,input.applicationId]);
         if(!row||!grant){
-          if(observeDenial)observeDenial(!sameApp?'application_mismatch':!row
-            ? await explainEligibilityDenial(tx,human,input.tenantId!) : 'missing_operation_grant');
+          if(observeDenial)denial=!sameApp?'application_mismatch':!row
+            ? await explainEligibilityDenial(tx,human,input.tenantId!) : await explainOperationGrantDenial(tx,human,input.operation!);
+          const id=await audit("deny",input.operation!,[input.tenantId,input.applicationId]);
           return {allowed:false,code:"access_denied",decisionId:id};
         }
         if(!Number.isSafeInteger(Number(row.membership_version)))throw new ConsumerError(503,"dependency_unavailable");
+        // A policy write after snapshot acquisition forces a fresh decision. Once locked,
+        // membership, entitlement and other revision-bearing writes wait for this commit.
+        phase?.("policy_commit_fence");
+        if((await tx.query("SELECT 1 FROM nexus_consumer_revision WHERE id=true FOR SHARE")).rowCount!==1) {
+          throw new ConsumerError(503,"dependency_unavailable","policy_state_unavailable");
+        }
+        const id=await audit("allow",input.operation!,[input.tenantId,input.applicationId]);
         return {allowed:true,code:"access_allowed",decisionId:id,caller:{clientId:human.clientId,applicationId:human.applicationId,environment:human.environment},actor,
           tenantId:row.id,target:{applicationId:human.applicationId,operation:input.operation},membershipVersion:Number(row.membership_version),
           versions:{tenant:row.tenant_version,application:row.application_version,entitlement:row.entitlement_version,consumerGrant:epoch},evaluatedAt:at.toISOString(),validUntil:deadline.toISOString()};
       }
-      await audit(row?"read":"deny",op,[input.tenantId,input.applicationId]);
       if(!row){
-        if(observeDenial)observeDenial(sameApp?await explainEligibilityDenial(tx,human,input.tenantId!):'application_mismatch');
+        if(observeDenial)denial=sameApp?await explainEligibilityDenial(tx,human,input.tenantId!):'application_mismatch';
+        await audit("deny",op,[input.tenantId,input.applicationId]);
         return {unavailable:true};
       }
+      await audit("read",op,[input.tenantId,input.applicationId]);
       if(op==="membership")return {tenantId:row.id,actor,membership:membership(row),evaluatedAt:at.toISOString()};
       return {tenantId:row.id,applicationId:human.applicationId,enabled:true,effective:true,version:row.entitlement_version,evaluatedAt:at.toISOString()};
-    });
+    },{observe:observeRetry});
+    if(denial)observeDenial?.(denial);
     if("failure" in value && value.failure)throw new ConsumerError(value.failure.status,value.failure.code);
     return value;
   }};

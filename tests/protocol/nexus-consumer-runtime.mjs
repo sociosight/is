@@ -225,14 +225,15 @@ export async function runConsumerRuntimeTests(t,f,{ig=false}={}){
   const other=await ctx.test.saveUser(ctx.test.createUser({email:ig?'ig-second-owner@example.test':'second-owner@example.test',emailVerified:true}));
   await pool.query(`INSERT INTO nexus_tenant_memberships(tenant_id,user_id,role,status,created_by,updated_by) VALUES($1,$2,'admin','active',$3,$3)`,[tenant,other.id,user.id]);
   for(const kind of ['entitlement','membership']){
-    let signal,release;const captured=new Promise(r=>signal=r),resume=new Promise(r=>release=r);
-    const boundary={run:(req,scopes,work)=>integration.boundary.run(req,scopes,async(...args)=>{signal();await resume;return work(...args);})};
+    let signal,release,attempts=0;const captured=new Promise(r=>signal=r),resume=new Promise(r=>release=r);
+    const boundary={run:(req,scopes,work,retry)=>integration.boundary.run(req,scopes,async(...args)=>{attempts++;signal();await resume;return work(...args);},retry)};
     const handler=createConsumerHandler({...deps,service:createConsumerService(boundary)},'decision');
     const request=async()=>new Request(audience+'/access-decisions',{method:'POST',headers:{host:new URL(publicOrigin).host,'content-type':'application/json',origin:bffOrigin,authorization:`DPoP ${token}`,DPoP:await proof(token,audience+'/access-decisions','POST',{nonce:nonceValue})},body:JSON.stringify({tenantId:tenant,applicationId:app,operation})});
     const pending=handler(await request());await captured;
     if(kind==='entitlement')await pool.query('UPDATE nexus_entitlements SET enabled=false WHERE tenant_id=$1 AND application_id=$2',[tenant,app]);
     else await pool.query("UPDATE nexus_tenant_memberships SET status='inactive' WHERE tenant_id=$1 AND user_id=$2",[tenant,user.id]);
-    release();const earlier=await pending;assert.equal(earlier.status,200);assert.equal((await earlier.json()).allowed,true);
+    release();const earlier=await pending;assert.equal(earlier.status,200);assert.equal((await earlier.json()).allowed,false);
+    assert.equal(attempts,2);
     assert.equal((await decision(tenant)).body.allowed,false);
     if(kind==='entitlement')await pool.query('UPDATE nexus_entitlements SET enabled=true WHERE tenant_id=$1 AND application_id=$2',[tenant,app]);
     else await pool.query("UPDATE nexus_tenant_memberships SET status='active' WHERE tenant_id=$1 AND user_id=$2",[tenant,user.id]);
