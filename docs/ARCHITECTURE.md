@@ -1,5 +1,11 @@
 # Architecture decision — IS modular monolith
 
+> **Current architecture — 2026-12-08:** [IS authentication and application-owned tenancy](design/IS_AUTHENTICATION_AND_APP_OWNED_TENANCY.md) supersedes the Nexus ownership and delivery plans below. IS keeps user identity and OAuth/OIDC authentication; IG returns to legacy multitenancy; every application manages its own tenancy and authorization when needed. The four-phase Nexus task plan is cancelled. Runtime retirement and application cutovers remain pending verification; see the [current roadmap](ROADMAP.md).
+
+## Historical modular-monolith record
+
+The remainder records earlier designs and implementation observations. It does not authorize new Nexus development or establish the current deployment state.
+
 > 2026-11-16 admission design update: [IS-mediated admission ADR](UNIFIED-ADMISSION-ADR.md) proposes IS-owned selection/admission and external continued eligibility via `POST /api/nexus/v1/access-decisions`. Existing four-route Development behavior and OpenAPI remain unchanged. The proposal does not authorize implementation or endpoint retirement. [Current baseline](UNIFIED-ADMISSION-BASELINE.md) distinguishes later runtime evidence from historical draft statements below.
 
 Accepted contract reconciled on 2026-11-05. This supersedes the earlier MVP prohibition on IS-hosted tenant memberships. Implementation status is recorded in [Stage 0 audit](STAGE-0-AUDIT.md); this contract does not claim those memberships already exist.
