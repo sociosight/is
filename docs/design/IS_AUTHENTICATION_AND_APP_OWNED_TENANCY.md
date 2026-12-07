@@ -1,56 +1,55 @@
 # IS authentication and application-owned tenancy
 
-**Decision accepted:** 2026-12-08  
-**Status:** Current architecture. Runtime retirement and application cutovers remain pending verification.  
+**Decision accepted and implementation scope clarified:** 2026-12-08  
+**Status:** Current architecture and task scope. IS menu changes and application cutovers remain pending verification.  
 **Scope:** IS, IG and every other application that uses IS authentication.  
-**Reason:** Reduce development and operating complexity so application development can proceed faster.
+**Reason:** Minimize additional coding and accelerate application development.
 
 ## Decision
 
-Retire Nexus tenancy, membership, entitlement and application-admission functions. Keep IS as the shared user identity and OAuth/OIDC authentication service, including the supporting identity, session and login-client functionality it needs.
+IS provides shared user identity and OAuth/OIDC authentication. IG returns to its existing legacy multitenancy mode. Every other application manages its own multitenancy and authorization when relevant; applications without multitenancy needs do not need to introduce it.
 
-IG returns to its existing legacy multitenancy implementation. Every other application manages its own multitenancy when relevant. Applications that do not need multitenancy do not need to introduce it.
+**The IS implementation is limited to disabling Nexus frontend menus other than Operator and Application. Keep those two sections and ordinary authentication working. Leave existing backend functionality in place.**
 
-| Responsibility | Owner |
+This scope replaces the earlier instruction to remove Nexus backend services, routes, provisioning and Consumer credential machinery. Backend cleanup is not required and is not scheduled as a follow-up phase.
+
+| Responsibility | Owner / treatment |
 | --- | --- |
-| Shared user identity, stable identity subjects, external login-provider links, OAuth/OIDC user authentication and SSO | IS |
-| IS authentication sessions, login-client registration, credentials, approved callbacks, token issuance, signing and verification support | IS |
-| Application sessions and linking an authenticated IS identity to a local user | Each application |
-| Tenant/workspace lifecycle, memberships, invitations, tenant roles and administrator governance | Each application, when relevant |
-| Application admission, feature access/entitlements, resource ownership, action permissions and worker authorization | Each application |
-| Nexus tenancy registry, shared membership/admission APIs, tenant entitlement decisions and application-operation grant administration | Retired target functionality |
+| User identity, OAuth/OIDC login, SSO, authentication sessions and supporting client/token infrastructure | IS |
+| Operator and Application administration | Retained in IS |
+| Application sessions and identity links | Each application |
+| Tenant/workspace lifecycle, memberships, invitations, roles and administrator governance | Each application, when relevant |
+| Application admission, feature access, resource/action permissions and worker authorization | Each application |
+| Other Nexus frontend menus | Disabled |
+| Existing Nexus backend code, routes, tables, credentials and audit history | Left in place with existing access controls |
 
-**Authentication establishes who the user is. Each application decides what that user may access.** An IS login, email domain or supplied tenant ID does not grant application access by itself.
+Authentication establishes who the user is. Each application decides what that user may access. Applications do not need a shared Nexus tenant registry, canonical tenant ID or membership store. Preserve existing user/tenant IDs and records when switching authority.
 
-There is no requirement for applications to share a canonical Nexus tenant ID, membership store or tenant registry. Preserve existing local IDs, records and useful mappings during the transition; removing Nexus authority does not require renumbering data. Link identities through verified stable provider/issuer subjects rather than email alone.
+## IS implementation — minimal menu change
 
-## Authentication retained
+1. Disable or remove from navigation every Nexus menu entry except **Operator** and **Application**. Preserve those sections' existing behavior and authorization.
+2. Preserve ordinary OAuth/OIDC authentication and its supporting sessions, clients, callbacks, signing keys and verification.
+3. Leave backend services, API routes, database schema, stored credentials and historical migrations unchanged. Use the smallest existing navigation mechanism; no new feature-flag framework or architectural refactor is needed.
+4. Check the resulting navigation, both retained sections and ordinary login, using relevant existing repository checks. Additional changes are justified only by a concrete dependency or regression.
 
-Preserve the existing supported OAuth/OIDC login flow and its necessary protections, including approved client registrations and callbacks, session handling, PKCE and token validation. Keep the IS issuer signing keys, discovery and JWKS support needed for authentication.
+Disabling a menu changes navigation. Existing direct URLs and APIs retain their current behavior and authorization. This task does not claim to shut down backend endpoints.
 
-Dedicated Nexus Consumer authorization is separate from ordinary user login. Retire its scopes, credentials, key requirements and administration only where they serve the retired Nexus functions. Resolve any implementation coupling that ordinary login still needs before removing shared components. Do not require Nexus tenant membership or a Nexus operation grant to complete ordinary application login.
+The IS menu change can proceed independently of IG's legacy-mode switch because it leaves the backend available.
 
-The four Nexus scopes (`nexus:access:evaluate`, `nexus:entitlements:read`, `nexus:membership:self`, `nexus:tenants:read`) and the `ig:tenant.access` operation are obsolete dependencies in the target application access flow. The operation was never a child of `nexus:tenants:read`; both belong to the retired integration for different purposes.
+## Application implementation
 
-## User experience
+IG uses its existing supported legacy multitenancy mode explicitly. Verify the actual configuration and intended local memberships; avoid restoring stale or revoked grants. Preserve local roles, tenant/resource isolation, application sessions, user/tenant IDs and worker checks.
 
-Users authenticate through the normal IS login flow. Each application then applies its own access rules.
+In that mode, normal IG use must not call Nexus for tenancy admission or require Nexus Consumer consent, a Renew/Verify button or periodic Nexus credential renewal. Keep the changes necessary to make the existing legacy path work; a wholesale deletion of Nexus integration code is not required.
 
-IG's legacy mode must not require Nexus Consumer consent, a Nexus Renew/Verify button, or periodic Nexus credential renewal. Remove those dependencies with the Nexus integration. Genuine authentication-session expiry continues to use the ordinary sign-in flow.
+Verify ordinary login, intended tenant access, Tenant Settings and representative resource/worker behavior, including rejection of unauthorized cross-tenant access. Genuine authentication-session expiry continues to use normal sign-in.
 
-## Implementation order
+Other applications follow the same ownership rule in their own repositories. They do not need the four Nexus API scopes or the `ig:tenant.access` operation for local tenancy authorization. Existing IS API enforcement stays intact.
 
-1. **IG restores legacy multitenancy.** Use the existing supported local mode explicitly. Verify the actual branch, configuration and local memberships rather than assuming a flag name or that local membership data is current. Reconcile intended current access without restoring stale or revoked grants. Preserve user/tenant IDs, resource isolation, roles, application sessions and worker checks. Verify login, tenant selection, Tenant Settings, representative resource/worker operations and cross-tenant denial, with no Nexus calls or renewal UI in this mode.
-2. **IS retires Nexus functions.** Prepare the change alongside IG; disable/remove shared Nexus runtime only after applications still using it have completed their local cutover. Remove obsolete tenancy/admission routes, UI, provisioning, operation grants and dedicated Consumer machinery. Preserve OAuth/OIDC authentication and the administration needed to operate it. Verify ordinary login and its negative cases independently of Nexus availability.
+## Cancelled work and status
 
-Other applications follow the same ownership boundary in their own repositories. This is an application dependency cutover, not a requirement to build a replacement shared authorization service. A Nexus error or denial must never trigger an automatic fallback to broader local access.
+The [four-phase IS/IG Nexus task packet](IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md) remains cancelled. Do not build new Nexus renewal, consent or admission contracts, expand Nexus onboarding, or introduce a replacement shared authorization service.
 
-Preserve historical migrations, identity records, tenant/resource IDs and audit history. Destructive database cleanup is unnecessary for the initial retirement. Follow existing environment and release authorization; this documentation change does not switch deployments or revoke live credentials.
+The former [authorization-boundaries decision](IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md) is superseded wherever it assigns shared application tenancy authority to Nexus.
 
-## Superseded work and evidence
-
-The [four-phase IS/IG Nexus task packet](IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md) is cancelled in full. Automatic Nexus credential continuation, transparent Nexus Consumer consent, unified Nexus admission and the replacement operation-free Nexus contract are no longer prerequisites or active deliverables. Retain previous acceptance and audit records as history.
-
-The former [authorization-boundaries decision](IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md) is superseded wherever it assigns tenant or application-admission authority to Nexus. New Nexus onboarding/adoption work is cancelled; ordinary IS authentication onboarding remains supported.
-
-Track implementation and deployment evidence in the owning application's roadmap. Publishing this decision establishes the target architecture; it does not establish that IG is already in legacy mode or that Nexus runtime has already been removed.
+Maintain implementation evidence in the [IS roadmap](../ROADMAP.md) and each application's own roadmap. This documentation update records the scope; it does not establish that the menus have changed or that IG is already using legacy mode.

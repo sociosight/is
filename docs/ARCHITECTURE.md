@@ -1,6 +1,6 @@
 # Architecture decision — IS modular monolith
 
-> **Current architecture — 2026-12-08:** [IS authentication and application-owned tenancy](design/IS_AUTHENTICATION_AND_APP_OWNED_TENANCY.md) supersedes the Nexus ownership and delivery plans below. IS keeps user identity and OAuth/OIDC authentication; IG returns to legacy multitenancy; every application manages its own tenancy and authorization when needed. The four-phase Nexus task plan is cancelled. Runtime retirement and application cutovers remain pending verification; see the [current roadmap](ROADMAP.md).
+> **Current architecture — 2026-12-08:** [IS authentication and application-owned tenancy](design/IS_AUTHENTICATION_AND_APP_OWNED_TENANCY.md) supersedes the Nexus ownership and delivery plans below. IS keeps user identity and OAuth/OIDC authentication; IG returns to legacy multitenancy; every application manages its own tenancy and authorization when needed. The four-phase Nexus task plan is cancelled. IS implementation is limited to disabling Nexus frontend menus other than Operator and Application, keeping both sections, authentication and existing backend services intact. Backend cleanup is not required. Menu changes and application cutovers remain pending verification; see the [current roadmap](ROADMAP.md).
 
 ## Historical modular-monolith record
 

@@ -2,58 +2,40 @@
 
 **Updated:** 2026-12-08  
 **Current decision:** [IS authentication and application-owned tenancy](design/IS_AUTHENTICATION_AND_APP_OWNED_TENANCY.md).  
-**Status:** Architecture accepted. Runtime retirement and application cutovers remain pending verification.
+**Status:** Architecture and minimal implementation scope accepted. Menu changes and application cutovers remain pending verification.
 
 ## Active direction
 
-IS provides shared user identity and OAuth/OIDC user authentication. Each application owns its own multitenancy and authorization when relevant. IG returns to its existing legacy multitenancy mode.
+IS provides shared user identity and OAuth/OIDC authentication. Each application owns its own multitenancy and authorization when relevant. IG returns to its existing legacy multitenancy mode.
 
-Retire Nexus tenancy, membership, entitlement, admission and application-operation grant functions. Preserve the identity, session, login-client, token and issuer verification functionality needed for ordinary authentication.
+**IS needs only a frontend menu change: retain Operator and Application; disable the other Nexus menus.** Existing backend services, routes, schema, credentials and access controls remain in place. Backend cleanup is not required and is not a planned follow-up phase.
 
-| Area | Responsibility |
-| --- | --- |
-| User identity, OAuth/OIDC login, SSO and IS authentication sessions | IS |
-| Local tenant/workspace lifecycle, memberships, tenant roles, invitations and access | Each application |
-| Application sessions, resources, feature permissions and workers | Each application |
-| IG multitenancy | Existing IG legacy implementation |
-| Other applications | Their own tenancy implementation when needed; no Nexus adoption requirement |
+## Implementation work
 
-## Next implementation work
-
-These are two bounded changes. The former four-phase Nexus program is cancelled.
-
-| Work | Deliverable | Completion evidence |
+| Work | Deliverable | Acceptance |
 | --- | --- | --- |
-| **IG — Restore legacy multitenancy** | Select the supported local mode; reconcile intended local access; remove Nexus calls, Consumer authorization and Renew/Verify UI from that mode. Preserve IS login and application authorization. | Normal login, tenant access and Tenant Settings work; representative resource/worker operations succeed; insufficient permission and cross-tenant access remain denied; no Nexus dependency during normal use. |
-| **IS — Retire Nexus functions, retain authentication** | Remove unused Nexus routes, UI, tenancy/admission/provisioning and dedicated Consumer machinery while preserving the OAuth/OIDC login service and necessary administration. | Ordinary authentication works without Nexus tenancy/admission; existing login-client protections still hold; retired functionality is inaccessible after the cutover. |
+| **IS — Simplify Nexus navigation** | Disable Nexus menu entries other than Operator and Application using the smallest existing navigation change. Preserve both sections and ordinary authentication. | Navigation shows only the retained Nexus sections; Operator, Application and login work; relevant existing repository checks pass. |
+| **IG — Restore legacy multitenancy** | Use the existing local tenancy mode, verify intended local access and make only necessary corrections. Normal use has no Nexus admission calls, Consumer consent or Renew/Verify controls. Preserve IS login and local authorization. | Intended tenant access, Tenant Settings and representative resource/worker operations work; unauthorized and cross-tenant access remain denied. |
 
-IS cleanup can be prepared in parallel. Verify IG's legacy cutover and account for any other application still using Nexus before disabling shared Nexus endpoints. Actual application changes belong in their own repositories.
+The IS menu change can proceed independently of IG because Nexus backend behavior remains available. IG implementation belongs in its own repository/conversation. Other applications likewise manage their tenancy locally when relevant.
 
-Use the actual code and deployment configuration for the cutover. Do not infer an environment flag or assume a local membership mirror is current. An explicit switch to local authority must not become a fallback that grants access when Nexus denies or fails.
+Menu visibility is a navigation change. Direct URLs and API routes retain their existing behavior and authorization; endpoint shutdown is not an acceptance criterion. No backend removal, database migration, credential retirement or new feature-flag framework is required.
 
-### Acceptance and status
+## Verification and status
 
-Record source commit, target environment, applied configuration/schema changes, focused test results and rollback steps for each implementation. Keep local verification and deployed verification distinct. Relevant checks cover normal authentication, authorized local tenant access, rejected unauthorized/cross-tenant access and consequential worker actions.
+Keep checks proportionate to the change: navigation, Operator, Application and ordinary authentication for IS; local tenancy behavior and its existing authorization for IG. Follow applicable repository checks and release controls. Broaden work only to resolve a concrete dependency or regression.
 
-Preserve identity and tenant/resource IDs, records, immutable migrations and audit history. Database deletion and broad credential revocation are outside this initial documentation change. Retain issuer signing keys/JWKS and ordinary OAuth/OIDC clients needed for user authentication. Dedicated Nexus credentials can be retired when their consumers no longer depend on them.
-
-Runtime/deployment status has not been re-audited by this documentation update. No deployment or database change is claimed.
+Record the source commit, actual checks and any deployed verification. Preserve identity/tenant IDs, records, immutable migrations and audit history. This documentation change does not establish that either application's runtime configuration has changed.
 
 ## Cancelled and superseded work
 
-- All eight [IS/IG four-phase Nexus tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md), including automatic Nexus renewal, transparent Consumer consent, unified admission and the replacement operation-free contract.
-- The shared tenancy/admission ownership in the former [authorization-boundaries decision](design/IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md).
-- New Nexus application/tenant onboarding, centralized governance expansion, and Nexus adoption by CastleWorld Studio, Axtor or other applications.
-- Nexus-specific onboarding and flag-consolidation work from the prior roadmap. Authentication maintenance and onboarding remain in scope where independently needed.
+- All eight [IS/IG four-phase Nexus tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md).
+- The former [shared tenancy/admission ownership decision](design/IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md).
+- New Nexus renewal, consent and unified-admission contracts; new Nexus onboarding, centralized governance expansion and Nexus adoption by other applications.
+- The earlier instruction to remove Nexus backend services, routes, provisioning, credential machinery or data. The owner narrowed IS implementation to menu disabling.
 
-The Nexus portions of [IS #8](https://github.com/sociosight/is/issues/8), [IS #6](https://github.com/sociosight/is/issues/6) and [IS #3](https://github.com/sociosight/is/issues/3) must be reconciled with this decision when their issues are next maintained. This roadmap update does not claim to close or edit those issues. IG implementation status belongs in its own roadmap and release record.
+The Nexus portions of [IS #8](https://github.com/sociosight/is/issues/8), [IS #6](https://github.com/sociosight/is/issues/6) and [IS #3](https://github.com/sociosight/is/issues/3) should follow this scope when their issues are next maintained. This document does not claim to edit or close them.
 
 ## Historical reference
 
-The owner-confirmed December 2026 IG/Nexus reference and its security/audit evidence remain historical records. They do not require continued Nexus development.
-
-The complete [2026-12-07 roadmap](https://github.com/sociosight/is/blob/e18e963026a70e6884c0aa541746fcf607ead254/docs/ROADMAP.md) preserves the former milestones, environment notes, onboarding plan and reference baseline. Its planned releases and Nexus prerequisites are superseded by the current decision.
-
-## Working practices
-
-Maintain this roadmap as implementation evidence arrives. Keep changes focused on restoring app-owned tenancy and simplifying IS authentication dependencies. Follow existing repository controls for local validation, immutable migrations, environment separation and explicitly authorized releases. Never report a runtime cutover from a documentation commit.
+The [2026-12-07 roadmap](https://github.com/sociosight/is/blob/e18e963026a70e6884c0aa541746fcf607ead254/docs/ROADMAP.md) preserves the previous reference milestone and plans. The [initial retirement plan](https://github.com/sociosight/is/blob/71354666de8d89c9aed1128751a8b3be8ad68234/docs/ROADMAP.md) records the broader cleanup proposal, now superseded by the minimal menu scope above. Historical acceptance records remain evidence of the work done, not prerequisites for further Nexus development.
