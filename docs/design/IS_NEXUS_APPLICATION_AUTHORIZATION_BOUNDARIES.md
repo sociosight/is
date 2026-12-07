@@ -20,21 +20,24 @@ These are logical ownership boundaries, not a mandate for three network requests
 
 Clarification: an app-local administrator role is distinct from a Nexus tenant owner/admin role. A Nexus tenant admin does not automatically become an IG, Studio, or Axtor resource administrator. Nexus app admission similarly does not mean every app feature is available.
 
-## Exact meaning of the current OAuth scopes
+## Nexus API scopes and the legacy operation identifier
 
-The names below identify **API access capabilities**, not user tenancy grants. They describe existing scope names; their current route-level implementation must be audited. **We do not require separate per-client operation grants in the target design.**
+IS/Nexus scopes describe access to IS/Nexus APIs. The target design does not require a separate application-operation grant registry.
 
-| Scope | Intended API capability | Does **not** mean |
+| OAuth scope | Nexus API capability | Does not establish |
 | --- | --- | --- |
-| `nexus:access:evaluate` | May invoke an approved Nexus access-evaluation operation | Caller may grant itself tenant or application access |
-| `nexus:entitlements:read` | May invoke an approved entitlement-reading API | Subject possesses those entitlements |
-| `nexus:membership:self` | May read the authenticated subject's memberships through the self-scoped endpoint | Subject belongs to any particular tenant |
-| `nexus:tenants:read` | May read tenant data through allowed Nexus operations | Caller may enter or administer all listed tenants |
-| `ig:tenant.access` | **Pending audit:** only valid as an IG API-access scope if it gates an actual IG API operation | A Nexus membership, IG tenant admission, or blanket IG tenant permission |
+| `nexus:access:evaluate` | Request an admission evaluation for an authorized subject/tenant and the calling application | A successful admission decision or an IG action permission |
+| `nexus:entitlements:read` | Read effective entitlement information within the caller's permitted context | Possession of an entitlement |
+| `nexus:membership:self` | Read the authenticated subject's own visible memberships | Membership in an arbitrary tenant |
+| `nexus:tenants:read` | Read tenant information visible to the authorized caller | Permission to enter or administer every tenant |
 
-No scope is a child of another solely because of its spelling. In particular, **`ig:tenant.access` is not part of `nexus:tenants:read`**. There is no implicit inheritance between these two namespaces.
+**Correction from the IG #0003/#0003A audit:** `ig:tenant.access` is a legacy **operation identifier** submitted to the Nexus v1 access-decision API and checked against the exact Consumer registration. It is separate from the four OAuth scopes above and is not part of `nexus:tenants:read`. The [current Consumer service](https://github.com/sociosight/is/blob/15e6639b5215f8f7176188c575d8a6883bc1da40/src/lib/nexus-consumer/service.ts) separately selects the endpoint scope and checks the requested operation.
 
-**Disposition of `ig:tenant.access`:** inspect its issuer registration, token audience, middleware checks, and consuming code. If it is only a surrogate for Nexus tenant admission, deprecate that semantic and migrate safely; if it protects a distinct IG API entry point, document that API permission precisely and keep it independent of membership/admission. Do not remove or repurpose it until compatibility, negative-path and production-reference tests pass.
+The earlier description of `ig:tenant.access` as a possible OAuth scope is superseded. There is no implicit scope inheritance or application permission grant from its spelling.
+
+**Target:** Nexus evaluates tenant/application admission from the authenticated Consumer, its application/environment binding, permitted Nexus API access, verified subject, canonical tenant, active membership and effective application entitlement. It does not require an IG-specific operation name or administer IG's resource/action permissions.
+
+**Migration:** retain v1 operation enforcement in Phases 1–3. In Phase 4, IS first supplies an explicit versioned admission contract without application-specific operations; IG migrates and passes acceptance; IS then retires redundant operation-grant administration and runtime after all affected supported Consumers are accounted for. Preserve current API/data restrictions, audit history and credential-revocation semantics. Do not silently change v1 to ignore its operation field or replace the registry with renamed equivalent flags.
 
 ## Required access decision
 
@@ -44,11 +47,26 @@ For an operation against app resource R in tenant T, enforce the applicable chec
 2. **Shared tenancy and admission (Nexus):** determine that the subject is eligible for canonical tenant T and that T is admitted/entitled to use the target application. Do not accept tenant IDs supplied by the client as authorization evidence. Service-to-service operations require an explicit trusted subject/tenant binding; a service credential is never unlimited tenant access by default.
 3. **Application-local authorization (app):** enforce local resource ownership, role/policy, tenant isolation and the precise action. No Nexus permit bypasses application policy.
 
-If any mandatory check fails or cannot be established reliably, deny or use a narrowly documented safe degradation path. Trusted server-side checks and appropriately bounded caching may make admission transparent to the ordinary user; manual “verify with Nexus once” should not be an end-user prerequisite.
+If a mandatory authorization check fails or cannot be established reliably, deny the protected action. Recover credentials automatically when the continuation contract permits, while preserving authorization freshness and revocation behavior. The target user experience has no periodic Nexus renewal or verification ceremony.
 
 ### Example
 
-A caller with `nexus:tenants:read` may be permitted to query authorized tenant metadata, but that does not confer access to IG artifacts. A caller with `ig:tenant.access` still may not operate in arbitrary IG tenants. The authenticated user must have Nexus-backed membership and app admission for the selected canonical tenant, and IG must authorize the requested artifact/job action.
+A caller with `nexus:tenants:read` may query tenant metadata only within its permitted visibility. Access to IG artifacts additionally requires Nexus-backed membership and admission for the canonical tenant, followed by IG's own authorization of the artifact/job action. In v1 the decision also checks the registered `ig:tenant.access` operation; Phase 4 replaces that cross-service dependency without removing the other checks.
+
+## User experience and four-phase delivery
+
+**One normal sign-in, zero manual Nexus renewals during a valid authorization lifetime.** Access tokens remain short-lived (maximum 300 seconds). Credential continuation is handled by IS and the consuming application. The user-facing **Renew** button must be removed in Phase 1, with hosted evidence across successive expiry/renewal cycles.
+
+Actual human-session termination can require ordinary sign-in; revoked tenant/application access requires denial. Neither condition is a reason for endless credential retries. Phase 2 separately enables transparent initial authorization for operator-approved first-party Consumers.
+
+Follow the [paired IS and IG Codex tasks](IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md):
+
+1. Automatic Consumer continuation and IG Renew-button removal.
+2. Transparent initial authorization under governed first-party consent policy.
+3. One versioned admission evaluation containing consistent role, membership version and entitlement evidence; v1 operation enforcement remains.
+4. Coordinated removal of application-operation dependence and redundant grant administration.
+
+Each phase has separate IS and IG implementation evidence and a shared hosted acceptance gate. This decision records the target; it does not assert that the phases have been implemented.
 
 ## JWKS, OAuth client keys and unnecessary complexity
 
@@ -81,6 +99,7 @@ IS must control **which applications may access IS/Nexus APIs and tenancy data**
 An API access scope may remain if it enforces a meaningful **coarse security boundary** (e.g. separating a user's self-service access from a trusted application's tenant-data access). Route handlers can still enforce the semantics of their APIs and data-scope constraints. This does not imply a central administrator must approve each `tenants.read`, `membership.self`, or `access.evaluate` operation separately for each client.
 
 Do not confuse:
+
 - **Application trust:** is the calling application authenticated and permitted to access this category of IS/Nexus API?
 - **Nexus data authorization:** which tenant/member/entitlement information may this caller legitimately retrieve or evaluate?
 - **Application-local authorization:** may the user perform this precise IG, CastleWorld, or Axtor action?
@@ -94,3 +113,4 @@ Nexus is authoritative for tenant membership/admission data, but neither possess
 - [IS/Nexus Roadmap](../ROADMAP.md) describes the **currently deployed Nexus Consumer reference**, rollout sequencing, and existing JWKS/DPoP contract. This document governs interpretation of **authority and permissions**, and flags mechanisms requiring a separate review rather than superseding the deployed contract.
 - Future onboarding and IG integration tasks should link to this decision explicitly.
 - If a future implementation conflicts with this document, record a deliberate decision and migration plan instead of introducing a second, implicit permission model.
+

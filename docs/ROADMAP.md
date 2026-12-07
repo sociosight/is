@@ -5,19 +5,27 @@
 **Reference source:** `sociosight/is` `master` at `1dc356fe527c2f48302b404c9e2498d537fb7ad2` (verified READY on Vercel)  
 **Release label proposed:** `v0.2.0-nexus-reference` — tag/GitHub Release publication is a separate checkpoint; do not infer it from this document.
 
-## Decision update — 2026-12-07: transparent Consumer authorization
+## Decision update — 2026-12-07: four-phase Consumer simplification
 
-**Authority:** [IS–Nexus–Application Authorization Boundaries](design/IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md). The deployed Nexus Consumer v1 reference remains operational; this is a **target architecture change, not an authorization to bypass existing enforcement**.
+**Authority:** [IS–Nexus–Application Authorization Boundaries](design/IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md).  
+**Execution:** [Eight paired IS/IG Codex tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md). These are task definitions; implementation and hosted acceptance remain pending.
 
-**P0 first — secure, automatic Consumer credential continuation (IS-NEXUS-TCA Phase A).** IG-NEXUS#0003 is blocked on automatic credential renewal. First review both IG-NEXUS#0003 and #0003A handoffs, the pinned Better Auth OAuth provider, and the existing identity credential registry. Design and independently implement short-lived, session-bound, rotated and revocable Consumer credential continuation with concurrency/lost-response safety, DPoP and private_key_jwt preservation, bounded worker eligibility, and explicit user-interaction-required fallback. Deliver and accept Phase A **before** Phase B or Phase C. Preserve authorization-code-only clients.
+**Required outcome: one normal sign-in, zero manual Nexus renewals during a valid authorization lifetime.** Removing IG's user-facing Renew button is an explicit **Phase 1** acceptance criterion. The maximum 300-second access-token lifetime remains; IS and IG manage continuation automatically. Actual human-session expiry can require ordinary sign-in, and revoked access must be denied.
 
-**P0 next — trusted first-party authorization (Phase B).** Operator-approved per-registration/environment consent policy can allow reuse of an existing human login session where provider capabilities safely permit, with strict consent fallback. No client self-designation.
+| Phase | IS responsibility | IG responsibility | Completion |
+| --- | --- | --- | --- |
+| **1 — P0 first** | Implement standard provider-based continuation where suitable, with bounded session/client/key binding, rotation, revocation, concurrency and lost-response handling. | Integrate automatic server-side continuation, both queue backends and recovery; remove Renew button. | Hosted use across successive expiry cycles without manual renewal. |
+| **2** | Operator-governed first-party consent policy, explicit consent by default, documented interaction-required outcomes. | Automatic post-login Consumer authorization with identity correlation and workspace-preserving fallback. | Normal sign-in reaches authorized workspace without a separate Nexus action for approved first-party registrations. |
+| **3** | Versioned unified admission evidence from one authoritative policy snapshot; membership role/version, entitlement, context and freshness. | Replace the redundant membership-plus-decision pair with one admission evaluation. | Consistency, revocation and resource isolation preserved; v1 operation checks retained. |
+| **4** | Supply the operation-free admission contract, then retire legacy operation-grant runtime/admin after Consumer migration. | Remove the cross-service `ig:tenant.access` dependency and adopt the replacement. | IG and affected supported Consumers accepted; redundant machinery retired without resetting revocation or losing audit history. |
 
-**P1 — unified admission evidence (Phase C).** Version a Nexus admission decision so role, membership version, entitlement and tenant/app identity come from one consistent snapshot; preserve v1 membership and decision endpoints. Current application-specific operation grants remain enforced **only for backward compatibility while v1 is deployed**. Do not expand or redesign them as the target solution.
+Within each phase, IS publishes the exact implemented contract before IG adopts it. Phase 4 is explicitly **IS replacement → IG migration/acceptance → IS retirement**. Execute one selected task at a time and complete joint acceptance before the next phase.
 
-**Long-term contract:** IS scopes concern only access to IS/Nexus APIs; Nexus governs tenancy/admission; applications govern local resources/actions. IS trusts a registered consuming application and restricts its access to tenancy information, but **does not need to centrally administer application-operation permissions or separate client operation grants**. Retire any redundant grant subsystem only via separately reviewed migration after new admission, tenant isolation and IG compatibility acceptance. Application-specific `ig:tenant.access` must not become a target-model IS scope or global app permission.
+The IG audit identifies `ig:tenant.access` as a legacy **operation identifier**, separate from the four Nexus OAuth scopes. It is not a child of `nexus:tenants:read`. Phases 1–3 preserve its current enforcement; Phase 4 removes that dependency through a coordinated contract migration.
 
-The existing #8 onboarding plan below describes **v1 transitional behavior** and must be reconciled with the new target before large implementation investments. Avoid building additional per-operation grant UI or provisioning mechanisms merely to preserve a soon-to-be-retired model. Do not assume JWKS, DPoP, or refresh mechanisms are unnecessary: evaluate each against a specific security requirement, independently from authorization ownership.
+**Target architecture:** IS governs trusted application access to IS/Nexus APIs and tenancy information. Nexus governs canonical tenants, membership and application admission. Applications govern local roles, resources and actions. No application-specific permission registry or separate client operation-grant administration is required in the target design.
+
+The #8 onboarding requirements below are a **v1 compatibility reference** and must be reconciled with these tasks. Avoid expanding per-operation grant UI/provisioning. Existing JWKS, DPoP and client authentication remain in scope as deployed protections; authorization simplification does not itself justify removing them.
 
 ---
 
@@ -29,12 +37,12 @@ IS and Nexus provide the **shared identity and tenancy control plane** for IG, C
 | --- | --- | --- |
 | Authentication, shared user identities, OIDC/SSO, sessions, Google sign-in | **IS** | Authentication alone does not grant tenant or application access. |
 | Canonical tenant UUID, tenant lifecycle, owner/admin/member membership, tenant-domain relationships | **Nexus (within IS)** | A consuming application must not maintain a competing tenant or membership authority. |
-| Registered applications, tenant application access/entitlements, Nexus Consumer client registrations and operation grants | **Nexus (within IS)** | Tenant-level access only; no application resource authority. |
+| Registered applications, tenant application access/entitlements and trusted Consumer application/environment bindings | **Nexus (within IS), with Identity-owned credentials** | Tenant-level admission and bounded API data access; v1 operation grants are transitional, with retirement in Phase 4. |
 | Media requests, jobs, artifacts, storage, generation-specific quotas and local resource permissions | **IG** | Preserve local resource identity and isolation, using an explicit canonical Nexus tenant mapping. |
 | Creative spaces, stories, series, user-facing project permissions, Foundry/plugin entitlements | **CastleWorld Studio** | Plugin/feature entitlements remain in Foundry, not Nexus. |
 | Agent action authorization and application-local policies | **Axtor / consuming app** | IS and Nexus establish identity and tenant eligibility, not permission for every application action. |
 
-**Credential model:** A Consumer OAuth client belongs to an **application deployment/environment**, not to each tenant. The client proves the calling application; the authenticated human subject, current Nexus membership, application entitlement, and scoped operation decide which tenant may be used. Each application can serve many tenants using an appropriately scoped client. Use separate clients/signing keys for independent trust boundaries as necessary. Keep private signing keys in the consuming application's custody and register only the public JWKS in IS.
+**Credential model:** A Consumer OAuth client belongs to an **application deployment/environment**, not to each tenant. The client proves the calling application; the authenticated human subject, current Nexus membership, application entitlement and API access policy decide which tenant may be used. The deployed v1 contract additionally checks operation grants until the Phase 4 migration. Each application can serve many tenants using an appropriately scoped client. Use separate clients/signing keys for independent trust boundaries as necessary. Keep private signing keys in the consuming application's custody and register only the public JWKS in IS.
 
 The existing human OIDC login client and the DPoP-bound Nexus Consumer OAuth client serve different purposes and must retain separate credential and authorization policies.
 
@@ -60,13 +68,17 @@ Established platform capabilities include:
 - **Closed #5 (completed):** public IS Production Nexus Consumer pilot and owner-accepted IG reference milestone. This is a reference acceptance, not full IG Production operational acceptance.
 - **Closed #4 (superseded):** the previous IS Preview issuer-based IG cutover procedure. IG Production deployment stays independently tracked in [sociosight/ig#4](https://github.com/sociosight/ig/issues/4).
 - **Closed #7 (consolidated):** generic Consumer administration UI delivered; JWKS paste guidance, full browser/negative checks, and unified onboarding experience moved to [#8](https://github.com/sociosight/is/issues/8).
-- **Open #8 (next P0), #6 (legacy-route removal), #3 (configuration cleanup).** Do not reopen duplicate issues merely to perform the remaining work.
+- **Open #8 (onboarding), #6 (legacy-route removal), #3 (configuration cleanup).** Do not reopen duplicate issues merely to perform the remaining work.
 
 ## Delivery order
 
 | Priority | Milestone | Deliverable / acceptance | Tracking |
 | --- | --- | --- | --- |
-| **P0 — Next** | **IS-NEXUS-ONBOARDING#0001A: Unified Application Setup** | One guided application/client setup; provision a complete **disabled** Consumer client with JWKS, resource, scopes and approved operations; one separate operator review/activation makes only approved grants effective. No separate manual resource/operation/grant clicks. Existing IG client retains ID and access. | [#8](https://github.com/sociosight/is/issues/8) (absorbs #7 follow-ups) |
+| **P0 — Next** | **Phase 1: Automatic Consumer continuation** | IS continuation contract + IG integration; remove Renew button and prove repeated hosted expiry/renewal cycles. | [IS/IG P1 tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md#is-nexus-tca-p1) |
+| **After Phase 1** | **Phase 2: Transparent initial authorization** | Operator-approved first-party policy and automatic Consumer authorization after normal sign-in. | [IS/IG P2 tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md#is-nexus-tca-p2) |
+| **After Phase 2** | **Phase 3: Unified admission** | One consistent role/version/entitlement decision; retain v1 operation enforcement. | [IS/IG P3 tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md#is-nexus-tca-p3) |
+| **After Phase 3** | **Phase 4: Retire application-operation grants** | Add replacement, migrate Consumers, then retire redundant runtime/admin; preserve tenancy-data access and revocation. | [IS/IG P4 tasks](design/IS_IG_NEXUS_FOUR_PHASE_CODEX_TASKS.md#is-nexus-tca-p4) |
+| **Reconcile with Phases 1–4** | **IS-NEXUS-ONBOARDING#0001A: Unified Application Setup** | Guided application trust, exact environment/client binding, credential and Nexus-scope setup; preserve v1 compatibility while eliminating operation-grant administration in Phase 4. Existing IG client retains ID and access. | [#8](https://github.com/sociosight/is/issues/8) (absorbs #7 follow-ups) |
 | **P0** | **IS-NEXUS-ONBOARDING#0001B: Unified Tenant Provisioning** | One guided tenant creation/reuse with canonical UUID, initial verified owner or governed invitation, membership governance, selected registered application access and audit. **No tenant JWKS**; no ownerless active tenants. | [#8](https://github.com/sociosight/is/issues/8) |
 | **P0** | **CastleWorld Studio / SandcastleV2 Consumer adoption** | Integrate the Studio with existing IS login and generic Nexus Consumer contracts, establish the Studio Prime tenant and application entitlement, then verify tenant allow/deny, revocation and local resource isolation. Do **not** add `/consumer/sandcastle` as a new special backend. | [#6](https://github.com/sociosight/is/issues/6) |
 | **P0/P1** | **Harden IG operational cutover** | Freeze the verified reference contract; confirm tenant mapping, protected HTTP routes, consequential worker boundaries, revocation/outage denial and compatibility or explicit retirement plan for legacy service/editor callers. | [IG integration handoff](https://github.com/sociosight/ig/issues/4) |
@@ -75,7 +87,9 @@ Established platform capabilities include:
 | **P2 — After initial live adoption** | **Configuration and rollout cleanup** | Inventory and consolidate overlapping environment flags; target one high-level `NEXUS_ENABLED` deployment switch, retaining separate role-based operator permissions, approvals, credential revocation and fail-closed guards. Eliminate obsolete rollout-only variables and document environment profiles. | [#3](https://github.com/sociosight/is/issues/3) |
 | **P2** | **Administrative UX polish** | Make the public JWKS input explain `{"keys":[...]}` and exclude exported `rfc7638_sha256` siblings or private `d`; keep strict validation rather than broadening the parser unnecessarily. | [#8](https://github.com/sociosight/is/issues/8) (from closed #7) |
 
-## Unified onboarding contract
+## Existing v1 onboarding contract — compatibility reference
+
+The steps below describe the deployed contract to preserve during migration. Phase 4 replaces the operation-grant portions; do not implement new operation-grant administration from this historical sequence.
 
 ### Application Setup — one provisioning submission, one activation
 
@@ -134,3 +148,4 @@ Use one shared Nexus API and registry-driven provisioning contract for new appli
 - [#6 — Remove IG-specific provisioning assumptions before Studio adoption](https://github.com/sociosight/is/issues/6)
 - [#3 — Post-launch configuration/flag consolidation](https://github.com/sociosight/is/issues/3)
 - [IG reference pilot and handoff](https://github.com/sociosight/ig/issues/4)
+
