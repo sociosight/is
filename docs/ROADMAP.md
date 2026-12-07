@@ -1,9 +1,25 @@
 # IS / Nexus Roadmap
 
-**Updated:** 2026-12-04  
+**Updated:** 2026-12-07  
 **Baseline:** IG shared-tenancy reference implementation, IS Production `https://auth.castleworld.app`  
 **Reference source:** `sociosight/is` `master` at `1dc356fe527c2f48302b404c9e2498d537fb7ad2` (verified READY on Vercel)  
 **Release label proposed:** `v0.2.0-nexus-reference` — tag/GitHub Release publication is a separate checkpoint; do not infer it from this document.
+
+## Decision update — 2026-12-07: transparent Consumer authorization
+
+**Authority:** [IS–Nexus–Application Authorization Boundaries](design/IS_NEXUS_APPLICATION_AUTHORIZATION_BOUNDARIES.md). The deployed Nexus Consumer v1 reference remains operational; this is a **target architecture change, not an authorization to bypass existing enforcement**.
+
+**P0 first — secure, automatic Consumer credential continuation (IS-NEXUS-TCA Phase A).** IG-NEXUS#0003 is blocked on automatic credential renewal. First review both IG-NEXUS#0003 and #0003A handoffs, the pinned Better Auth OAuth provider, and the existing identity credential registry. Design and independently implement short-lived, session-bound, rotated and revocable Consumer credential continuation with concurrency/lost-response safety, DPoP and private_key_jwt preservation, bounded worker eligibility, and explicit user-interaction-required fallback. Deliver and accept Phase A **before** Phase B or Phase C. Preserve authorization-code-only clients.
+
+**P0 next — trusted first-party authorization (Phase B).** Operator-approved per-registration/environment consent policy can allow reuse of an existing human login session where provider capabilities safely permit, with strict consent fallback. No client self-designation.
+
+**P1 — unified admission evidence (Phase C).** Version a Nexus admission decision so role, membership version, entitlement and tenant/app identity come from one consistent snapshot; preserve v1 membership and decision endpoints. Current application-specific operation grants remain enforced **only for backward compatibility while v1 is deployed**. Do not expand or redesign them as the target solution.
+
+**Long-term contract:** IS scopes concern only access to IS/Nexus APIs; Nexus governs tenancy/admission; applications govern local resources/actions. IS trusts a registered consuming application and restricts its access to tenancy information, but **does not need to centrally administer application-operation permissions or separate client operation grants**. Retire any redundant grant subsystem only via separately reviewed migration after new admission, tenant isolation and IG compatibility acceptance. Application-specific `ig:tenant.access` must not become a target-model IS scope or global app permission.
+
+The existing #8 onboarding plan below describes **v1 transitional behavior** and must be reconciled with the new target before large implementation investments. Avoid building additional per-operation grant UI or provisioning mechanisms merely to preserve a soon-to-be-retired model. Do not assume JWKS, DPoP, or refresh mechanisms are unnecessary: evaluate each against a specific security requirement, independently from authorization ownership.
+
+---
 
 ## Mission and responsibilities
 
