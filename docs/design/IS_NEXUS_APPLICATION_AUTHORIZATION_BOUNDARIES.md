@@ -14,7 +14,7 @@ These are logical ownership boundaries, not a mandate for three network requests
 
 | Owner | Authoritative for | Not authoritative for |
 | --- | --- | --- |
-| **IS** | Global identities, authentication, SSO/OIDC, sessions, client registration and authentication, token issuance, audience and API-operation scopes | Whether the subject belongs to a tenant, may use an app in that tenant, or may perform an app-local action |
+| **IS** | Global identities, authentication, SSO/OIDC, sessions, trusted application registration and authentication, token issuance, audience and coarse API-access scopes/policies | Whether the subject belongs to a tenant, may use an app in that tenant, or may perform an app-local action |
 | **Nexus (within IS)** | Canonical tenant identity/lifecycle, tenant membership/owner governance, application admission and tenant-level entitlements, access-evaluation facts/decisions | IG jobs/artifacts, Studio projects, Axtor agent actions, or other app-local resources, roles and policies |
 | **Consuming app** | Local resources, project/workspace roles, ownership, action/resource authorization, app-local quotas and runtime policy | Global user identities, canonical tenant lifecycle, or competing membership authority |
 
@@ -22,7 +22,7 @@ Clarification: an app-local administrator role is distinct from a Nexus tenant o
 
 ## Exact meaning of the current OAuth scopes
 
-The names below identify **API access capabilities**, not user tenancy grants. Actual route-level operation mappings must be verified against the running contract.
+The names below identify **API access capabilities**, not user tenancy grants. They describe existing scope names; their current route-level implementation must be audited. **We do not require separate per-client operation grants in the target design.**
 
 | Scope | Intended API capability | Does **not** mean |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ No scope is a child of another solely because of its spelling. In particular, **
 
 For an operation against app resource R in tenant T, enforce the applicable checks:
 
-1. **Authentication / API boundary (IS):** verify the subject or calling client, issuer, audience, token validity, and required scope/operation authorization. A valid OAuth scope only permits the appropriate API call.
+1. **Authentication / API boundary (IS):** verify the subject or calling client, issuer, audience, token validity, and appropriate API-access policy. A valid OAuth scope only permits the appropriate API call.
 2. **Shared tenancy and admission (Nexus):** determine that the subject is eligible for canonical tenant T and that T is admitted/entitled to use the target application. Do not accept tenant IDs supplied by the client as authorization evidence. Service-to-service operations require an explicit trusted subject/tenant binding; a service credential is never unlimited tenant access by default.
 3. **Application-local authorization (app):** enforce local resource ownership, role/policy, tenant isolation and the precise action. No Nexus permit bypasses application policy.
 
@@ -55,7 +55,7 @@ A caller with `nexus:tenants:read` may be permitted to query authorized tenant m
 **JWKS is a key-distribution/verification mechanism, not a source of tenant or resource permissions.** It is separate from OAuth scopes, membership and application authorization.
 
 - **No JWKS per user or tenant.** Tenant creation/admission must not require cryptographic key provisioning.
-- Current Nexus Consumer reference uses a **client/deployment-level public JWKS**, `private_key_jwt` client authentication and DPoP-bound tokens. Existing documented operation grants, keys and bindings are **deployed contract details**, not automatically redundant because the authorization responsibilities are now clarified.
+- Current Nexus Consumer reference uses a **client/deployment-level public JWKS**, `private_key_jwt` client authentication and DPoP-bound tokens. Existing documented operation grants, keys and bindings are **deployed contract details** to review for removal or consolidation, not automatically safe to remove.
 - Distinguish **IS issuer signing keys / discovery JWKS** (used by relying parties to validate issuer-signed tokens) from a **Consumer client's JWKS** (used to validate that client's signature). They solve different authentication problems and should not be conflated.
 - Never store Consumer private keys in IS; never turn possession of a signing key into a tenant-access grant.
 - Keep one Consumer client per appropriate application deployment/environment trust boundary, **not one per tenant**.
@@ -66,11 +66,28 @@ A caller with `nexus:tenants:read` may be permitted to query authorized tenant m
 
 1. Avoid permission duplication: canonical membership/admission in Nexus, resource/action grants in apps.
 2. Do not encode a list of permitted tenant IDs or app roles into an API scope's name or treat scope issuance as the final admission decision.
-3. Keep OIDC interactive login and confidential Nexus Consumer authentication conceptually separate; simplify onboarding UX without collapsing different trust boundaries.
+3. Keep OIDC interactive login and confidential Nexus Consumer authentication conceptually separate; simplify onboarding UX and eliminate redundant client operation-grant management without collapsing different trust boundaries.
 4. Use existing generic Nexus APIs for consuming applications; do not create new app-named `/consumer/<app>` backends without an independently justified reason.
 5. Keep IS–IG's accepted reference behavior stable; any migration needs tests for wrong tenant, removed membership, revoked entitlement, stale decision, invalid audience/key, expired token and app-local resource denial.
 6. Before coding a new IS/Nexus feature, write a one-paragraph ownership explanation: **IS API access, Nexus tenant/admission, or application-local authorization?** If it is application-local, implementation belongs in that app's repository/conversation.
 7. Treat authorization policy and cryptographic implementation as separate design reviews. A decision about the former does not silently approve changes to the latter.
+
+## Accepted clarification — trusted application access, not client operation grants (2026-12-07)
+
+IS must control **which applications may access IS/Nexus APIs and tenancy data**. This includes registering a trusted client/application, authenticating it, checking intended audience and authorized API access, enforcing data visibility and tenant/subject context, and supporting revocation/audit as justified by the threat model.
+
+**IS/Nexus does not need to govern a separate list of operation grants per client.** The existing Consumer API operation registry, per-operation toggles and grant lifecycle are implementation details to assess for simplification or retirement, **not a required long-term architectural ownership domain**. Do not create more such grants solely because a new application is onboarded.
+
+An API access scope may remain if it enforces a meaningful **coarse security boundary** (e.g. separating a user's self-service access from a trusted application's tenant-data access). Route handlers can still enforce the semantics of their APIs and data-scope constraints. This does not imply a central administrator must approve each `tenants.read`, `membership.self`, or `access.evaluate` operation separately for each client.
+
+Do not confuse:
+- **Application trust:** is the calling application authenticated and permitted to access this category of IS/Nexus API?
+- **Nexus data authorization:** which tenant/member/entitlement information may this caller legitimately retrieve or evaluate?
+- **Application-local authorization:** may the user perform this precise IG, CastleWorld, or Axtor action?
+
+Nexus is authoritative for tenant membership/admission data, but neither possession of a trusted client credential nor a broad API scope permits unrestricted cross-tenant disclosure. Enforce least privilege and subject/tenant binding within the relevant API.
+
+**Migration guardrail:** existing IG reference access relies on deployed Consumer client and grant mechanisms. Record actual uses and negative controls before removing per-operation grants, retain security checks that are essential, avoid breaking existing client IDs unexpectedly, and validate cross-tenant denial, wrong audience, stale/revoked credential, and non-admitted subject. Follow-on IS #8 work should simplify the client onboarding workflow against this target model rather than deepen the operation-grant subsystem.
 
 ## Relationship to existing documents
 
