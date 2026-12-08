@@ -9,28 +9,28 @@
 
 IS provides shared user identity and OAuth/OIDC authentication. IG returns to its existing legacy multitenancy mode. Every other application manages its own multitenancy and authorization when relevant; applications without multitenancy needs do not need to introduce it.
 
-**The IS implementation is limited to disabling Nexus frontend menus other than Operator and Application. Keep those two sections and ordinary authentication working. Leave existing backend functionality in place.**
+**The IS implementation is limited to one Tenant UI switch: `NEXUS_TENANT_UI_ENABLED`, default `false`.** It hides exactly **Tenants**, **Application Access** and **Consumer API** from the Nexus sidebar and matching dashboard cards. **Operators** and **Applications** retain their existing visibility and permissions. Setting it to `true` restores the three entries. Keep ordinary authentication and existing backend functionality in place.
 
 This scope replaces the earlier instruction to remove Nexus backend services, routes, provisioning and Consumer credential machinery. Backend cleanup is not required and is not scheduled as a follow-up phase.
 
 | Responsibility | Owner / treatment |
 | --- | --- |
 | User identity, OAuth/OIDC login, SSO, authentication sessions and supporting client/token infrastructure | IS |
-| Operator and Application administration | Retained in IS |
+| Operators and Applications administration | Retained in IS |
 | Application sessions and identity links | Each application |
 | Tenant/workspace lifecycle, memberships, invitations, roles and administrator governance | Each application, when relevant |
 | Application admission, feature access, resource/action permissions and worker authorization | Each application |
-| Other Nexus frontend menus | Disabled |
+| Tenants, Application Access and Consumer API navigation | Hidden when the Tenant UI switch is disabled; restored when enabled |
 | Existing Nexus backend code, routes, tables, credentials and audit history | Left in place with existing access controls |
 
 Authentication establishes who the user is. Each application decides what that user may access. Applications do not need a shared Nexus tenant registry, canonical tenant ID or membership store. Preserve existing user/tenant IDs and records when switching authority.
 
 ## IS implementation — minimal menu change
 
-1. Disable or remove from navigation every Nexus menu entry except **Operator** and **Application**. Preserve those sections' existing behavior and authorization.
+1. Implement [IS-TENANT-UI#0001](IS_TENANT_FEATURES_ENABLEMENT_CODEX_TASK.md). Only the exact environment value `true` enables the three named links/cards; unset, `false` or other values hide them. Preserve **Operators**, **Applications**, the existing permissions and all other navigation, including the separate **Tenant administration** link.
 2. Preserve ordinary OAuth/OIDC authentication and its supporting sessions, clients, callbacks, signing keys and verification.
 3. Leave backend services, API routes, database schema, stored credentials and historical migrations unchanged. Use the smallest existing navigation mechanism; no new feature-flag framework or architectural refactor is needed.
-4. Check the resulting navigation, both retained sections and ordinary login, using relevant existing repository checks. Additional changes are justified only by a concrete dependency or regression.
+4. Check disabled/unset and enabled navigation, both retained sections and ordinary login, using relevant existing repository checks. Additional changes are justified only by a concrete dependency or regression.
 
 Disabling a menu changes navigation. Existing direct URLs and APIs retain their current behavior and authorization. This task does not claim to shut down backend endpoints.
 
