@@ -2,17 +2,17 @@
 
 **Updated:** 2026-12-08  
 **Current decision:** [IS authentication and application-owned tenancy](design/IS_AUTHENTICATION_AND_APP_OWNED_TENANCY.md).  
-**Status:** Architecture and minimal implementation scope accepted. Menu changes and application cutovers remain pending verification.
+**Status:** IS navigation switch implemented and locally checked. Deployed verification and application cutovers are pending.
 
 ## Active direction
 
 IS provides shared user identity and OAuth/OIDC authentication. Each application owns its own multitenancy and authorization when relevant. IG returns to its existing legacy multitenancy mode.
 
-**IS needs one Tenant UI switch: `NEXUS_TENANT_UI_ENABLED`, default `false`.** It hides exactly **Tenants**, **Application Access** and **Consumer API** in the Nexus sidebar/dashboard navigation. **Operators** and **Applications** retain their existing visibility and permissions. Setting the switch to `true` restores the three entries. Existing backend services, routes, schema, credentials and access controls remain in place. Backend cleanup is not required and is not a planned follow-up phase.
+**IS uses `NEXUS_TENANT_UI_ENABLED`, default `false`.** It hides exactly **Tenants**, **Application Access** and **Consumer API** in the Nexus sidebar and dashboard. **Operators** and **Applications** retain their existing visibility and permissions. Only the exact value `true` restores the three entries. Existing backend services, routes, schema, credentials and access controls remain in place.
 
 ## Implementation work
 
-**Ready Codex task:** [IS-TENANT-UI#0001 — Tenant features enablement switch](design/IS_TENANT_FEATURES_ENABLEMENT_CODEX_TASK.md). Task created; implementation pending.
+**Implemented in the working tree based on `8ca96e1`:** [IS-TENANT-UI#0001 — Tenant features enablement switch](design/IS_TENANT_FEATURES_ENABLEMENT_CODEX_TASK.md).
 
 | Work | Deliverable | Acceptance |
 | --- | --- | --- |
@@ -23,11 +23,19 @@ The IS menu change can proceed independently of IG because Nexus backend behavio
 
 Menu visibility is a navigation change. Direct URLs and API routes retain their existing behavior and authorization; endpoint shutdown is not an acceptance criterion. No backend removal, database migration, credential retirement or new feature-flag framework is required.
 
+## IS switch operation
+
+Set `NEXUS_TENANT_UI_ENABLED=true` in the intended environment to restore the three entries for Nexus operators. Set it to `false` or remove it to hide them again. For local or self-hosted IS, update the server environment and restart the Next.js process. For Vercel, save the value for the intended environment and redeploy after either change. [Vercel environment variables](https://vercel.com/docs/environment-variables#troubleshooting-environment-variables)
+
 ## Verification and status
 
 Keep checks proportionate to the change: both switch states, Operators, Applications and ordinary authentication for IS; local tenancy behavior and its existing authorization for IG. Follow applicable repository checks and release controls. Broaden work only to resolve a concrete dependency or regression.
 
-Record the source commit, actual checks and any deployed verification. Preserve identity/tenant IDs, records, immutable migrations and audit history. This documentation change does not establish that either application's runtime configuration has changed.
+Node 24 local render checks covered unset, `false`, `true` and `TRUE` with synthetic sessions. They checked the sidebar and dashboard, both retained pages, non-operator redirects, the separate Tenant administration link and the sign-in page. An in-memory Better Auth smoke check exercised OIDC discovery and Google sign-in initiation with the flag unset, `false` and `true`.
+
+Route generation, type checking and `npm test` passed. The standard build compiled and then stopped at Next.js's local `tsc --showConfig` parsing error. A Webpack production build passed in a scratch copy using Next.js's TypeScript compiler API. The disposable PostgreSQL Identity compatibility suite was blocked by local socket permissions. Live Google sign-in and deployed navigation remain unverified. No deployment or environment change was made.
+
+The 2026-12-08 release attempt verified that `auth.castleworld.app` still served READY deployment `dpl_Hg5jqvucH7CLx613BhFuR3YMZVRe` from `8ca96e1`. The session approval policy blocked GitHub publication and the Production environment-variable write. The implementation was committed in an isolated checkout. Hosted build and smoke checks for the implementation remain pending.
 
 ## Cancelled and superseded work
 

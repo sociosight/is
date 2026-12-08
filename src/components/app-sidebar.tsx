@@ -2,8 +2,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-type Props={displayName:string;canManageAdmissions:boolean;canManageNexus:boolean;canManageTenants?:boolean};
-export function AppSidebar({displayName,canManageAdmissions,canManageNexus,canManageTenants=false}:Props){
+type Props={displayName:string;canManageAdmissions:boolean;canManageNexus:boolean;canManageTenants?:boolean;tenantUiEnabled:boolean};
+export function AppSidebar({displayName,canManageAdmissions,canManageNexus,canManageTenants=false,tenantUiEnabled}:Props){
   const pathname=usePathname();
   const nexusPath=pathname==="/nexus"||pathname.startsWith("/nexus/")||pathname.startsWith("/admin/nexus/");
   const [expanded,setExpanded]=useState(nexusPath);
@@ -21,9 +21,11 @@ export function AppSidebar({displayName,canManageAdmissions,canManageNexus,canMa
       </div>{expanded&&<div className="sidebar-submenu" id="nexus-menu">
         {child("/admin/nexus/operators","Operators")}
         {child("/nexus/applications","Applications")}
-        {child("/nexus/consumer-api","Consumer API")}
-        {child("/nexus/tenants","Tenants")}
-        {child("/nexus/entitlements","Application Access")}
+        {tenantUiEnabled&&<>
+          {child("/nexus/consumer-api","Consumer API")}
+          {child("/nexus/tenants","Tenants")}
+          {child("/nexus/entitlements","Application Access")}
+        </>}
       </div>}</div>}
     </nav><div className="sidebar-user"><small>Signed in</small><span title={displayName}>{displayName}</span></div>
   </aside>;

@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { isISAdministrator } from "@/lib/admission";
 import { pool } from "@/lib/database";
 import {membershipsEnabled} from "@/lib/nexus-memberships/runtime";
+import { nexusTenantUiEnabled } from "@/lib/nexus-tenant-ui";
 import { AppSidebar } from "@/components/app-sidebar";
 import "./globals.css";
 
@@ -36,7 +37,13 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     <html lang="en">
       <body>
         <div className={session ? "app-layout" : "page-shell"}>
-          {session && <AppSidebar displayName={session.user.name || session.user.email} canManageAdmissions={canManageAdmissions} canManageNexus={canManageNexus} canManageTenants={canManageTenants} />}
+          {session && <AppSidebar
+            displayName={session.user.name || session.user.email}
+            canManageAdmissions={canManageAdmissions}
+            canManageNexus={canManageNexus}
+            canManageTenants={canManageTenants}
+            tenantUiEnabled={nexusTenantUiEnabled()}
+          />}
           <main className={session ? "app-content" : undefined}>{children}</main>
         </div>
       </body>
